@@ -2059,20 +2059,152 @@ ${[...textSections, ...extraSections].filter(Boolean).join('\n\n')}
   }
 
   /**
-   * 按车次或航班号联网查询公开时刻表、起止站点/机场与高铁参考票价。
-   * 绝不编造时刻或机票实价；高铁中途站支持结合用户已填站名或行程城市匹配区间。
+   * 直接查询中国铁路 12306 公开时刻表接口（免 Key、免 AI 联网检索）。
+   * 查不到或网络失败时返回 null，由上层决定是否回退到联网搜索或 AI 参考。
+   */
+  async function lookupTrainFrom12306(code, { date = '', fromLocation = '', toLocation = '', cities = [] }, signal, progress) {
+    const headers = {
+      'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
+      Accept: 'application/json, text/plain, */*',
+    };
+    const tomorrow = new Date(now().getTime() + 86400000).toISOString().slice(0, 10);
+    const candidateDates = [...new Set([date, tomorrow].filter((d) => /^\d{4}-\d{2}-\d{2}$/.test(d)))];
+    progress(`正在从 12306 公开时刻表查询 ${code}`);
+
+    let hit = null;
+    let usedDate = tomorrow;
+    for (const d of candidateDates) {
+      try {
+        const searchUrl = `https://search.12306.cn/search/v1/train/search?keyword=${encodeURIComponent(code)}&date=${d.replace(/-/g, '')}`;
+        const res = await fetchImpl(searchUrl, { headers, signal: AbortSignal.any([signal, AbortSignal.timeout(10000)].filter(Boolean)) });
+        if (!res.ok) continue;
+        const json = await res.json().catch(() => null);
+        const list = Array.isArray(json?.data) ? json.data : [];
+        const matched = list.find((item) =>
+          String(item?.station_train_code ?? '')
+            .toUpperCase()
+            .split('/')
+            .map((part) => part.trim())
+            .includes(code),
+        );
+        if (matched?.train_no) {
+          hit = matched;
+          usedDate = d;
+          break;
+        }
+      } catch (error) {
+        if (signal?.aborted) throw error;
+      }
+    }
+    if (!hit?.train_no) return null;
+
+    let rawStops = [];
+    try {
+      const stopsUrl = `https://kyfw.12306.cn/otn/czxx/queryByTrainNo?train_no=${encodeURIComponent(hit.train_no)}&from_station_telecode=AAA&to_station_telecode=AAA&depart_date=${encodeURIComponent(usedDate)}`;
+      const res = await fetchImpl(stopsUrl, { headers, signal: AbortSignal.any([signal, AbortSignal.timeout(10000)].filter(Boolean)) });
+      if (!res.ok) return null;
+      const json = await res.json().catch(() => null);
+      rawStops = Array.isArray(json?.data?.data) ? json.data.data : [];
+    } catch (error) {
+      if (signal?.aborted) throw error;
+      return null;
+    }
+    if (!rawStops.length) return null;
+
+    const cleanStation = (s) => String(s ?? '').trim().replace(/站$/, '').replace(/\s+/g, '');
+    const withStationSuffix = (s) => {
+      const name = String(s ?? '').trim();
+      if (!name) return '';
+      return name.endsWith('站') ? name : `${name}站`;
+    };
+    const cleanClock = (v) => {
+      const m = String(v ?? '').trim().match(/^([01]?\d|2[0-3]):([0-5]\d)$/);
+      return m ? `${m[1].padStart(2, '0')}:${m[2]}` : '';
+    };
+    const findStopIdx = (target, minIdx = 0) => {
+      const norm = cleanStation(target);
+      if (!norm) return -1;
+      for (let i = minIdx; i < rawStops.length; i++) {
+        if (cleanStation(rawStops[i]?.station_name) === norm) return i;
+      }
+      for (let i = minIdx; i < rawStops.length; i++) {
+        const st = cleanStation(rawStops[i]?.station_name);
+        if (st && (st.includes(norm) || norm.includes(st))) return i;
+      }
+      return -1;
+    };
+
+    let fromIdx = fromLocation ? findStopIdx(fromLocation, 0) : -1;
+    let toIdx = toLocation ? findStopIdx(toLocation, fromIdx >= 0 ? fromIdx + 1 : 0) : -1;
+    if (fromIdx < 0 && toIdx < 0 && cities.length) {
+      const cityHits = [];
+      for (const c of cities) {
+        const idx = findStopIdx(String(c).replace(/市$/, ''), 0);
+        if (idx >= 0 && !cityHits.includes(idx)) cityHits.push(idx);
+      }
+      cityHits.sort((a, b) => a - b);
+      if (cityHits.length >= 2) {
+        fromIdx = cityHits[0];
+        toIdx = cityHits[cityHits.length - 1];
+      } else if (cityHits.length === 1) {
+        if (cityHits[0] > 0) toIdx = cityHits[0];
+        else fromIdx = cityHits[0];
+      }
+    }
+    if (fromIdx < 0) fromIdx = 0;
+    if (toIdx < 0 || toIdx <= fromIdx) toIdx = rawStops.length - 1;
+
+    const fromStop = rawStops[fromIdx];
+    const toStop = rawStops[toIdx];
+    const startTime = cleanClock(fromStop?.start_time) || cleanClock(fromStop?.arrive_time);
+    const endTime = cleanClock(toStop?.arrive_time) || cleanClock(toStop?.start_time);
+    const stops = rawStops
+      .map((s) => {
+        const name = String(s?.station_name ?? '').trim();
+        const t = cleanClock(s?.start_time) || cleanClock(s?.arrive_time);
+        return name ? `${name}${t ? ` ${t}` : ''}` : '';
+      })
+      .filter(Boolean)
+      .slice(0, 16);
+
+    const toNameRaw = cleanStation(toStop?.station_name);
+    const matchedCity = cities.find((c) => {
+      const cn = String(c).replace(/市$/, '');
+      return cn && toNameRaw.startsWith(cn);
+    });
+    const inferredCity = matchedCity
+      || (toNameRaw.length > 2 ? toNameRaw.replace(/(虹桥|朝阳|丰台|清河|大兴|浦东|东|西|南|北)$/, '') : toNameRaw);
+    const trainClass = String(rawStops[0]?.train_class_name ?? '').trim();
+    const noteParts = [`12306 官方时刻表${trainClass ? `（${trainClass}）` : ''}`];
+    if (fromIdx > 0 || toIdx < rawStops.length - 1) {
+      noteParts.push(`全程 ${rawStops[0]?.station_name ?? ''}→${rawStops[rawStops.length - 1]?.station_name ?? ''}`);
+    }
+
+    return {
+      code,
+      kind: 'train',
+      fromLocation: withStationSuffix(fromStop?.station_name).slice(0, 80),
+      toLocation: withStationSuffix(toStop?.station_name).slice(0, 80),
+      city: String(inferredCity || '').trim().slice(0, 40),
+      startTime,
+      endTime,
+      amountYuan: null,
+      priceNote: '已从 12306 官方时刻表核对；票价请按实际订单填写',
+      stops,
+      note: noteParts.join(' · ').slice(0, 160),
+    };
+  }
+
+  /**
+   * 按车次或航班号查询时刻表、起止站点/机场与高铁参考票价。
+   * - 已启用联网检索时走联网检索 + AI 核对；
+   * - 未启用联网检索（如订阅登录/非联网服务商）时：高铁/火车优先直连 12306 公开时刻表，航班/兜底回退到 AI 常规时刻参考并明确标注需核对。
    */
   async function lookupBooking(body, signal, progress) {
     const kind = body.kind === 'flight' ? 'flight' : 'train';
     const code = String(body.code ?? '').trim().toUpperCase().replace(/\s+/g, '');
     if (!/^[A-Z0-9]{2,12}$/.test(code)) {
       throw new Error(kind === 'train' ? '请输入有效的车次号，例如 G128 或 D8712' : '请输入有效的航班号，例如 MU5801 或 CA1234');
-    }
-    if (!chatModel.configured) {
-      throw new Error('尚未配置 AI 服务，请先点击“配置 AI”填写 Key');
-    }
-    if (!web.available) {
-      throw new Error('当前未启用联网检索，无法查询时刻表；请手动填写或在“配置 AI”中启用支持联网的服务商');
     }
     const date = /^\d{4}-\d{2}-\d{2}$/.test(String(body.date ?? '').trim()) ? String(body.date).trim() : '';
     const fromLocation = String(body.fromLocation ?? '').trim().slice(0, 60);
@@ -2081,6 +2213,83 @@ ${[...textSections, ...extraSections].filter(Boolean).join('\n\n')}
       ? body.planContext.cities.map((c) => String(c || '').trim()).filter(Boolean).slice(0, 8)
       : [];
 
+    const cleanTime = (v) => {
+      const m = String(v ?? '').trim().match(/([01]?\d|2[0-3])[:：]([0-5]\d)/);
+      return m ? `${m[1].padStart(2, '0')}:${m[2]}` : '';
+    };
+
+    const normalizeLookupResult = (result, defaultPriceNote, notePrefix = '') => {
+      const rawPrice = kind === 'train' && result.amountYuan !== null && result.amountYuan !== '' && result.amountYuan !== undefined
+        ? Number(String(result.amountYuan).replace(/[^\d.]/g, ''))
+        : null;
+      const amountYuan = rawPrice !== null && Number.isFinite(rawPrice) && rawPrice > 0
+        ? Math.round(rawPrice * 100) / 100
+        : null;
+      const stops = Array.isArray(result.stops)
+        ? result.stops.map((s) => String(s ?? '').trim()).filter(Boolean).slice(0, 16)
+        : [];
+      const outFrom = String(result.fromLocation ?? '').trim().slice(0, 80);
+      const outTo = String(result.toLocation ?? '').trim().slice(0, 80);
+      const outStart = cleanTime(result.startTime);
+      const outEnd = cleanTime(result.endTime);
+      if (!outFrom && !outTo && !outStart && !outEnd) {
+        throw new Error(`未能提取到 ${code} 的有效站点或时刻，请手动填写`);
+      }
+      const rawNote = String(result.note ?? '').trim();
+      const note = (notePrefix && !rawNote.includes(notePrefix) ? `${notePrefix}${rawNote ? ` · ${rawNote}` : ''}` : rawNote).slice(0, 160);
+      return {
+        code,
+        kind,
+        fromLocation: outFrom,
+        toLocation: outTo,
+        city: String(result.city ?? '').trim().slice(0, 40),
+        startTime: outStart,
+        endTime: outEnd,
+        amountYuan,
+        priceNote: String(result.priceNote ?? defaultPriceNote).trim().slice(0, 100),
+        stops,
+        note,
+      };
+    };
+
+    // 1. 未启用联网检索时：火车/高铁优先直连 12306 官方公开接口（免 Key、免 AI 联网）。
+    if (!web.available && kind === 'train') {
+      const direct = await lookupTrainFrom12306(code, { date, fromLocation, toLocation, cities }, signal, progress);
+      if (direct) return direct;
+    }
+
+    if (!chatModel.configured) {
+      throw new Error(kind === 'train'
+        ? `暂未在 12306 公开时刻表中查到 ${code}，且尚未配置 AI 服务；请核对车次号或手动填写`
+        : '尚未配置 AI 服务，请先点击“配置 AI”填写 Key 或登录订阅');
+    }
+
+    // 2. 未启用联网检索（航班或 12306 未命中的车次）：回退到当前 AI 常规时刻参考，并明确提示未联网核验。
+    if (!web.available) {
+      progress(kind === 'train' ? `当前未启用联网检索，正在用 AI 参考查询 ${code} 常规时刻` : `当前未启用联网检索，正在用 AI 参考查询 ${code} 常规航线与时刻`);
+      const offlinePrompt = kind === 'train'
+        ? `当前未启用联网检索，请仅根据你确知的中国铁路常规运行图信息，整理车次 ${code} 的常规起止站与参考时刻。
+用户已填信息：出发站="${fromLocation}"，到达站="${toLocation}"，出行日期="${date}"，行程途经城市=${JSON.stringify(cities)}。
+仅返回 JSON 对象：
+{"found":true或false,"fromLocation":"出发站全称如上海虹桥站","toLocation":"到达站全称如北京南站","city":"到达站所属城市名如北京市","startTime":"HH:mm（不确定留空）","endTime":"HH:mm（不确定留空）","amountYuan":null,"priceNote":"未联网核验，以下为 AI 常规时刻参考，请以 12306 实付订单为准","stops":[],"note":"常规车次说明"}
+规则：如果你对该车次没有把握，found 必须填 false，绝不编造；票价一律返回 null。`
+        : `当前未启用联网检索，请仅根据你确知的民航常规执飞信息，整理航班 ${code} 的常规起降机场与参考时刻。
+用户已填信息：出发地="${fromLocation}"，到达地="${toLocation}"，出行日期="${date}"。
+仅返回 JSON 对象：
+{"found":true或false,"fromLocation":"起飞机场与航站楼如上海浦东国际机场T2","toLocation":"到达机场与航站楼如昆明长水国际机场","city":"到达城市名如昆明市","startTime":"HH:mm（不确定留空）","endTime":"HH:mm（不确定留空）","amountYuan":null,"priceNote":"未联网核验，以下为 AI 常规时刻参考，请以航司实际订单为准","stops":[],"note":"执飞航空公司及常规航线说明"}
+规则：如果你对该航班没有把握，found 必须填 false，绝不编造；机票价格一律返回 null。`;
+      const result = await model([{ role: 'user', content: offlinePrompt }], signal);
+      if (result.found === false) {
+        throw new Error(`未启用联网检索且未能确认 ${code} 的常规时刻，请手动填写或在“配置 AI”中补充支持联网的服务商`);
+      }
+      return normalizeLookupResult(
+        { ...result, amountYuan: null },
+        '未联网核验，请以实际订单为准',
+        'AI 常规参考（未联网核验）',
+      );
+    }
+
+    // 3. 已启用联网检索：走联网检索 + AI 核对；若火车检索无果再兜底直连 12306。
     progress(kind === 'train' ? `正在联网查询 ${code} 车次时刻表与参考票价` : `正在联网查询 ${code} 航班起降机场与时刻`);
     const queries = kind === 'train'
       ? [
@@ -2100,6 +2309,10 @@ ${[...textSections, ...extraSections].filter(Boolean).join('\n\n')}
     });
     const evidence = searchBatches.flat();
     if (!evidence.length) {
+      if (kind === 'train') {
+        const direct = await lookupTrainFrom12306(code, { date, fromLocation, toLocation, cities }, signal, progress);
+        if (direct) return direct;
+      }
       throw new Error(`暂未检索到 ${code} 的公开时刻资料，请检查编号或手动填写`);
     }
 
@@ -2123,43 +2336,16 @@ ${[...textSections, ...extraSections].filter(Boolean).join('\n\n')}
 
     const result = await model([{ role: 'user', content: prompt }], signal);
     if (result.found === false) {
+      if (kind === 'train') {
+        const direct = await lookupTrainFrom12306(code, { date, fromLocation, toLocation, cities }, signal, progress);
+        if (direct) return direct;
+      }
       throw new Error(`未在联网资料中核实到 ${code}，请确认车次/航班号或手动填写`);
     }
-    const cleanTime = (v) => {
-      const m = String(v ?? '').trim().match(/([01]?\d|2[0-3])[:：]([0-5]\d)/);
-      return m ? `${m[1].padStart(2, '0')}:${m[2]}` : '';
-    };
-    const rawPrice = kind === 'train' && result.amountYuan !== null && result.amountYuan !== '' && result.amountYuan !== undefined
-      ? Number(String(result.amountYuan).replace(/[^\d.]/g, ''))
-      : null;
-    const amountYuan = rawPrice !== null && Number.isFinite(rawPrice) && rawPrice > 0
-      ? Math.round(rawPrice * 100) / 100
-      : null;
-    const stops = Array.isArray(result.stops)
-      ? result.stops.map((s) => String(s ?? '').trim()).filter(Boolean).slice(0, 16)
-      : [];
-
-    const outFrom = String(result.fromLocation ?? '').trim().slice(0, 80);
-    const outTo = String(result.toLocation ?? '').trim().slice(0, 80);
-    const outStart = cleanTime(result.startTime);
-    const outEnd = cleanTime(result.endTime);
-    if (!outFrom && !outTo && !outStart && !outEnd) {
-      throw new Error(`未能从检索资料中提取到 ${code} 的有效站点或时刻，请手动填写`);
-    }
-
-    return {
-      code,
-      kind,
-      fromLocation: outFrom,
-      toLocation: outTo,
-      city: String(result.city ?? '').trim().slice(0, 40),
-      startTime: outStart,
-      endTime: outEnd,
-      amountYuan,
-      priceNote: String(result.priceNote ?? (kind === 'flight' ? '机票价格实时浮动，请按实付填写' : '参考价，请按实付核对')).trim().slice(0, 100),
-      stops,
-      note: String(result.note ?? '').trim().slice(0, 160),
-    };
+    return normalizeLookupResult(
+      result,
+      kind === 'flight' ? '机票价格实时浮动，请按实付填写' : '参考价，请按实付核对',
+    );
   }
 
   /** 轻量批量估算两站之间的结构化市内交通（供已有行程自动补齐，无需用户点击按钮）。 */

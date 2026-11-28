@@ -3563,5 +3563,52 @@ async function locateSingleMobilePlace(place: { key: string; name: string; city?
     } as unknown as T;
   }
 
+  if (endpoint === 'booking-lookup') {
+    const kind = payload.kind === 'flight' ? 'flight' : 'train';
+    const code = String(payload.code ?? '').trim().toUpperCase().replace(/\s+/g, '');
+    if (!/^[A-Z0-9]{2,12}$/.test(code)) {
+      throw new Error(kind === 'train' ? '请输入有效的车次号，例如 G128 或 D8712' : '请输入有效的航班号，例如 MU5801 或 CA1234');
+    }
+    const date = /^\d{4}-\d{2}-\d{2}$/.test(String(payload.date ?? '').trim()) ? String(payload.date).trim() : '';
+    const fromLocation = String(payload.fromLocation ?? '').trim().slice(0, 60);
+    const toLocation = String(payload.toLocation ?? '').trim().slice(0, 60);
+    const planCtx = (payload.planContext && typeof payload.planContext === 'object' ? payload.planContext : {}) as Record<string, unknown>;
+    const cities = Array.isArray(planCtx.cities) ? planCtx.cities.map((c) => String(c || '').trim()).filter(Boolean).slice(0, 8) : [];
+    onProgress(kind === 'train' ? `正在参考查询 ${code} 车次常规时刻…` : `正在参考查询 ${code} 航班常规时刻…`);
+    const sys = '你是精准的中国铁路与民航时刻助手。只返回合法 JSON 对象，不输出 Markdown 或多余说明；不确定时 found 填 false，绝不编造。';
+    const userMsg = kind === 'train'
+      ? `请根据你确知的中国铁路常规运行图信息，整理车次 ${code} 的常规起止站与参考时刻。出发站="${fromLocation}"，到达站="${toLocation}"，日期="${date}"，行程途经城市=${JSON.stringify(cities)}。返回 JSON：{"found":true或false,"fromLocation":"出发站全称","toLocation":"到达站全称","city":"到达城市名","startTime":"HH:mm或空","endTime":"HH:mm或空","amountYuan":null,"priceNote":"手机端暂未直连 12306，以下为 AI 常规时刻参考，请以实际订单为准","stops":[],"note":"车次说明"}`
+      : `请根据你确知的民航常规执飞信息，整理航班 ${code} 的常规起降机场与参考时刻。出发地="${fromLocation}"，到达地="${toLocation}"，日期="${date}"。返回 JSON：{"found":true或false,"fromLocation":"起飞机场与航站楼","toLocation":"到达机场与航站楼","city":"到达城市名","startTime":"HH:mm或空","endTime":"HH:mm或空","amountYuan":null,"priceNote":"以下为 AI 常规时刻参考，请以航司实际订单为准","stops":[],"note":"航司与航线说明"}`;
+    const res = await callMobileModel(sys, userMsg, { maxTokens: 900 });
+    const raw = extractJsonObject<Record<string, unknown>>(res.text);
+    if (raw.found === false) {
+      throw new Error(`未能确认 ${code} 的常规时刻，请手动填写`);
+    }
+    const cleanTime = (v: unknown) => {
+      const m = String(v ?? '').trim().match(/([01]?\d|2[0-3])[:：]([0-5]\d)/);
+      return m ? `${m[1].padStart(2, '0')}:${m[2]}` : '';
+    };
+    const outFrom = String(raw.fromLocation ?? '').trim().slice(0, 80);
+    const outTo = String(raw.toLocation ?? '').trim().slice(0, 80);
+    const outStart = cleanTime(raw.startTime);
+    const outEnd = cleanTime(raw.endTime);
+    if (!outFrom && !outTo && !outStart && !outEnd) {
+      throw new Error(`未能提取到 ${code} 的有效站点或时刻，请手动填写`);
+    }
+    return {
+      code,
+      kind,
+      fromLocation: outFrom,
+      toLocation: outTo,
+      city: String(raw.city ?? '').trim().slice(0, 40),
+      startTime: outStart,
+      endTime: outEnd,
+      amountYuan: null,
+      priceNote: String(raw.priceNote ?? 'AI 常规时刻参考，请以实际订单为准').trim().slice(0, 100),
+      stops: Array.isArray(raw.stops) ? raw.stops.map((s) => String(s ?? '').trim()).filter(Boolean).slice(0, 16) : [],
+      note: String(raw.note ?? 'AI 常规参考（未联网核验）').trim().slice(0, 160),
+    } as unknown as T;
+  }
+
   throw new Error(`手机端暂不支持该接口（${endpoint}），如需离线 OCR / 小红书解析请连接电脑端服务。`);
 }

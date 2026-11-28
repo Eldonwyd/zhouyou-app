@@ -564,6 +564,63 @@ function samplePlan() {
   assert.equal(flightRes.code, 'MU5801');
   assert.equal(flightRes.amountYuan, null);
   assert.equal(flightRes.toLocation, '昆明长水国际机场');
+
+  // 未启用联网检索（如 ChatGPT Plus 订阅登录）时：高铁应自动直连 12306 公开时刻表，航班回退到 AI 常规参考
+  const offlineLookupService = createPlannerService({
+    ai: lookupAi,
+    webSearch: { available: false, async search() { return []; } },
+    fetchImpl: async (url) => {
+      const u = String(url);
+      if (u.includes('search.12306.cn/search/v1/train/search')) {
+        return {
+          ok: true,
+          async json() {
+            return { data: [{ station_train_code: 'G128', train_no: '110000G12800' }] };
+          },
+        };
+      }
+      if (u.includes('kyfw.12306.cn/otn/czxx/queryByTrainNo')) {
+        return {
+          ok: true,
+          async json() {
+            return {
+              data: {
+                data: [
+                  { station_name: '长春', start_time: '07:25', arrive_time: '----', train_class_name: '高速' },
+                  { station_name: '铁岭西', start_time: '08:25', arrive_time: '08:23' },
+                  { station_name: '沈阳北', start_time: '08:45', arrive_time: '08:42' },
+                  { station_name: '北京朝阳', start_time: '----', arrive_time: '11:15' },
+                ],
+              },
+            };
+          },
+        };
+      }
+      throw new Error(`unexpected fetch: ${u}`);
+    },
+  });
+  const direct12306Res = await offlineLookupService.lookupBooking(
+    { kind: 'train', code: 'g128', date: '2026-12-01', fromLocation: '沈阳北站', toLocation: '北京朝阳' },
+    new AbortController().signal,
+    () => {},
+  );
+  assert.equal(direct12306Res.code, 'G128');
+  assert.equal(direct12306Res.fromLocation, '沈阳北站');
+  assert.equal(direct12306Res.toLocation, '北京朝阳站');
+  assert.equal(direct12306Res.startTime, '08:45');
+  assert.equal(direct12306Res.endTime, '11:15');
+  assert.equal(direct12306Res.stops.length, 4);
+  assert.equal(direct12306Res.amountYuan, null);
+
+  const offlineFlightRes = await offlineLookupService.lookupBooking(
+    { kind: 'flight', code: 'mu5801', date: '2026-12-01' },
+    new AbortController().signal,
+    () => {},
+  );
+  assert.equal(offlineFlightRes.code, 'MU5801');
+  assert.equal(offlineFlightRes.amountYuan, null);
+  assert.equal(offlineFlightRes.toLocation, '昆明长水国际机场');
+  assert.match(offlineFlightRes.note, /未联网核验/);
 }
 
 console.log('travel-plus-features-test: ALL PASSED');
