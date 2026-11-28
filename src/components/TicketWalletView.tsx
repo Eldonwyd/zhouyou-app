@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import type { Journey } from '../types';
-import { createLocalId, downloadBlob, localDay } from '../utils';
+import { createLocalId, currency, downloadBlob, localDay } from '../utils';
+import { plannerApi } from '../planner-api';
 import {
   TICKET_KINDS,
   TICKET_KIND_META,
@@ -515,6 +516,10 @@ export default function TicketWalletView({ trips, initialTripId = null, lockedTr
   const [editingId, setEditingId] = useState<string | null>(null);
   const [draft, setDraft] = useState<Omit<TravelTicket, 'id' | 'createdAt'>>(() => emptyDraft(trips, effectiveTripId));
   const [priceText, setPriceText] = useState('');
+  const [lookingUp, setLookingUp] = useState(false);
+  const [lookupStatus, setLookupStatus] = useState('');
+  const [lookupError, setLookupError] = useState('');
+  const [lookupStops, setLookupStops] = useState<string[]>([]);
   const [exporting, setExporting] = useState(false);
   const [preview, setPreview] = useState<ExportPreview | null>(null);
 
@@ -590,6 +595,9 @@ export default function TicketWalletView({ trips, initialTripId = null, lockedTr
     setEditingId(null);
     setDraft(base);
     setPriceText('');
+    setLookupStatus('');
+    setLookupError('');
+    setLookupStops([]);
     setEditorOpen(true);
   }
 
@@ -611,7 +619,76 @@ export default function TicketWalletView({ trips, initialTripId = null, lockedTr
       note: ticket.note,
     });
     setPriceText(ticket.price ? String(ticket.price) : '');
+    setLookupStatus('');
+    setLookupError('');
+    setLookupStops([]);
     setEditorOpen(true);
+  }
+
+  async function lookupByCode() {
+    if (lookingUp) return;
+    const code = draft.code.trim().toUpperCase();
+    if (!code) {
+      setLookupError(draft.kind === 'flight' ? '请先输入航班号，如 MU5801' : '请先输入车次号，如 C2015 / G128');
+      return;
+    }
+    setLookingUp(true);
+    setLookupError('');
+    setLookupStops([]);
+    setLookupStatus(draft.kind === 'flight' ? `正在联网查询 ${code} 航班起降机场与时刻…` : `正在联网查询 ${code} 时刻表与参考票价…`);
+    try {
+      const linkedTrip = draft.tripId ? trips.find((item) => item.id === draft.tripId) : null;
+      const result = await plannerApi<{
+        code: string;
+        fromLocation: string;
+        toLocation: string;
+        city: string;
+        startTime: string;
+        endTime: string;
+        amountYuan: number | null;
+        priceNote: string;
+        stops: string[];
+        note: string;
+      }>(
+        'booking-lookup',
+        {
+          kind: draft.kind === 'flight' ? 'flight' : 'train',
+          code,
+          date: draft.date,
+          fromLocation: draft.fromPlace,
+          toLocation: draft.toPlace,
+          planContext: linkedTrip ? {
+            startDate: linkedTrip.startDate,
+            endDate: linkedTrip.endDate,
+            cities: linkedTrip.cities.map((c) => c.name),
+          } : undefined,
+        },
+        AbortSignal.timeout(90000),
+        (stage) => setLookupStatus(stage),
+      );
+      setDraft((prev) => ({
+        ...prev,
+        code: result.code || code,
+        ...(result.fromLocation ? { fromPlace: result.fromLocation } : {}),
+        ...(result.toLocation ? { toPlace: result.toLocation } : {}),
+        ...(result.startTime ? { time: result.startTime } : {}),
+        ...(result.endTime ? { arriveTime: result.endTime } : {}),
+        ...(result.note && !prev.note ? { note: result.note } : {}),
+      }));
+      if (result.amountYuan != null && !priceText.trim()) {
+        setPriceText(String(result.amountYuan));
+      }
+      setLookupStops(result.stops ?? []);
+      const route = [result.fromLocation, result.toLocation].filter(Boolean).join(' → ');
+      const timeRange = [result.startTime, result.endTime].filter(Boolean).join('—');
+      const priceHint = result.amountYuan != null ? `，参考票价 ${currency(result.amountYuan)}` : '';
+      setLookupStatus(`已查到 ${result.code || code}${route ? `：${route}` : ''}${timeRange ? `（${timeRange}）` : ''}${priceHint}。${result.priceNote || ''}`);
+    } catch (error) {
+      setLookupError(error instanceof Error ? error.message : '联网查询失败，请手动填写');
+      setLookupStatus('');
+    } finally {
+      setLookingUp(false);
+    }
   }
 
   function handleSaveTicket() {
@@ -841,7 +918,12 @@ export default function TicketWalletView({ trips, initialTripId = null, lockedTr
                   key={kind}
                   type="button"
                   className={`ticket-kind-chip${draft.kind === kind ? ' is-active' : ''}`}
-                  onClick={() => setDraft((prev) => ({ ...prev, kind }))}
+                  onClick={() => {
+                    setDraft((prev) => ({ ...prev, kind }));
+                    setLookupStatus('');
+                    setLookupError('');
+                    setLookupStops([]);
+                  }}
                 >
                   <TicketSvgIcon name={KIND_ICON_MAP[kind]} size={14} />
                   <span>{meta.label}</span>
@@ -851,6 +933,33 @@ export default function TicketWalletView({ trips, initialTripId = null, lockedTr
           </div>
 
           <div className="entry-form ticket-editor-grid">
+            {(draft.kind === 'train' || draft.kind === 'flight') && (
+              <label className="ticket-editor-span">
+                {draft.kind === 'train' ? t('车次（支持联网查时刻与参考价）', 'Train No. (Online Lookup)') : t('航班号（支持联网查起降与时刻）', 'Flight No. (Online Lookup)')}
+                <div className="ticket-code-lookup-row">
+                  <input
+                    value={draft.code}
+                    placeholder={draft.kind === 'train' ? '输入车次如 C2015 / G128，点右侧一键查时刻与票价' : '输入航班号如 MU5801，点右侧一键查机场与时刻'}
+                    onChange={(e) => setDraft((prev) => ({ ...prev, code: e.target.value }))}
+                  />
+                  <button
+                    type="button"
+                    className="secondary ticket-lookup-btn"
+                    disabled={lookingUp || !draft.code.trim()}
+                    onClick={() => void lookupByCode()}
+                  >
+                    {lookingUp
+                      ? t('查询中…', 'Searching…')
+                      : draft.kind === 'train'
+                        ? t('联网查时刻与参考价', 'Lookup Schedule & Price')
+                        : t('联网查起降与时刻', 'Lookup Flight')}
+                  </button>
+                </div>
+                {lookupStatus && <small className="ticket-lookup-hint">{lookupStatus}</small>}
+                {lookupStops.length > 0 && <small className="ticket-lookup-hint">沿途停靠：{lookupStops.join(' → ')}</small>}
+                {lookupError && <small className="ticket-lookup-hint is-error">{lookupError}</small>}
+              </label>
+            )}
             {!lockedTripId && (
               <label>
                 {t('归属旅行（可选）', 'Linked Trip (optional)')}
@@ -914,14 +1023,16 @@ export default function TicketWalletView({ trips, initialTripId = null, lockedTr
                 onChange={(e) => setDraft((prev) => ({ ...prev, time: e.target.value }))}
               />
             </label>
-            <label>
-              {kindMeta.codeLabel}
-              <input
-                value={draft.code}
-                placeholder={kindMeta.codePlaceholder}
-                onChange={(e) => setDraft((prev) => ({ ...prev, code: e.target.value }))}
-              />
-            </label>
+            {draft.kind !== 'train' && draft.kind !== 'flight' && (
+              <label>
+                {kindMeta.codeLabel}
+                <input
+                  value={draft.code}
+                  placeholder={kindMeta.codePlaceholder}
+                  onChange={(e) => setDraft((prev) => ({ ...prev, code: e.target.value }))}
+                />
+              </label>
+            )}
             <label>
               {t('金额 / 票价（元）', 'Price (CNY)')}
               <input

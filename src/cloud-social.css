@@ -5102,6 +5102,51 @@
 .achievements-ticket-showcase {
   padding: 18px !important;
 }
+.ticket-editor-card input {
+  background: color-mix(in srgb, var(--surface, #fff) 86%, transparent);
+  border: 1px solid var(--line-strong, var(--line, #e5d4c6));
+  color: var(--ink, #2e2420);
+  border-radius: 11px;
+  min-height: 38px;
+  padding: 7px 11px;
+}
+.ticket-code-lookup-row {
+  display: flex;
+  align-items: stretch;
+  gap: 8px;
+  width: 100%;
+}
+.ticket-code-lookup-row input {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+.ticket-lookup-btn {
+  flex: none;
+  white-space: nowrap;
+  min-height: 38px;
+  padding: 0 14px;
+  border-radius: 11px;
+  font-size: 13px;
+  font-weight: 600;
+}
+.ticket-lookup-hint {
+  display: block;
+  margin-top: 6px;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--style-accent, #c57d3b);
+}
+.ticket-lookup-hint.is-error {
+  color: #dc2626;
+}
+@media (max-width: 560px) {
+  .ticket-code-lookup-row {
+    flex-direction: column;
+  }
+  .ticket-lookup-btn {
+    width: 100%;
+  }
+}
 .ticket-route-panel {
   padding: 16px;
   border-radius: 16px;
