@@ -7,7 +7,17 @@ import { findDueAutoVisits, markAutoVisitsProcessed } from './planner-auto-visit
 import { describeStorageError } from './utils';
 import { applyThemeMode, useThemeMode, type ThemeMode } from './theme';
 import { readLanguage, syncDocumentLanguage, useI18n } from './i18n';
-import { checkForAppUpdate, isNativeAppPlatform, type AppUpdateInfo } from './app-updater';
+import {
+  cancelAppUpdateDownload,
+  checkForAppUpdate,
+  getAutoUpdateEnabled,
+  installAppUpdate,
+  isNativeAppPlatform,
+  markAutoHotUpdateAttempted,
+  shouldAttemptAutoHotUpdate,
+  type AppUpdateInfo,
+  type AppUpdateProgress,
+} from './app-updater';
 import {
   CLOUD_AUTH_EVENT,
   cloudApi,
@@ -132,6 +142,12 @@ export default function App() {
   const [ignoredUpdateVersion, setIgnoredUpdateVersion] = useState<string>(() => {
     try { return localStorage.getItem('zhouyou-ignored-update-version') || ''; } catch { return ''; }
   });
+  const ignoredUpdateVersionRef = useRef(ignoredUpdateVersion);
+  ignoredUpdateVersionRef.current = ignoredUpdateVersion;
+  const [autoUpdatingVersion, setAutoUpdatingVersion] = useState<string>('');
+  const [autoUpdateProgress, setAutoUpdateProgress] = useState<AppUpdateProgress | null>(null);
+  const autoUpdateRunningRef = useRef(false);
+  const autoUpdateSessionAttemptedRef = useRef<Set<string>>(new Set());
   const [updateFocusToken, setUpdateFocusToken] = useState(0);
   const [updateCheckToken, setUpdateCheckToken] = useState(0);
 
@@ -141,6 +157,13 @@ export default function App() {
     setIgnoredUpdateVersion(ver);
     try { localStorage.setItem('zhouyou-ignored-update-version', ver); } catch { /* ignore */ }
   }, [availableUpdate]);
+
+  const cancelAutoUpdate = useCallback(async () => {
+    await cancelAppUpdateDownload();
+    autoUpdateRunningRef.current = false;
+    setAutoUpdatingVersion('');
+    setAutoUpdateProgress(null);
+  }, []);
 
   // 云端账号、同步、同行旅伴小红点与分享口令状态
   const [cloudUser, setCloudUser] = useState<CloudSelfUser | null>(() => (getCloudToken() ? getCachedCloudUser() : null));
@@ -234,7 +257,8 @@ export default function App() {
     if (triggerCheck) setUpdateCheckToken((token) => token + 1);
   }, []);
 
-  // 原生手机 App 与桌面端启动后静默检查更新，并在切回前台/联网恢复/每 10 分钟自动复查；无网络时静默跳过。
+  // 原生手机 App 与桌面端启动后静默检查更新，并在切回前台/联网恢复/每 10 分钟自动复查；
+  // 检测到可极速热更新的新版本且自动更新开启时，直接静默下载并自动应用刷新；底层整包更新或失败时回退为顶部弹窗提示。
   useEffect(() => {
     if (!isNativeAppPlatform()) return;
     let disposed = false;
@@ -242,8 +266,54 @@ export default function App() {
     let lastCheckedAt = 0;
     const controller = new AbortController();
 
+    const triggerAutoHotUpdate = (info: AppUpdateInfo) => {
+      if (disposed || autoUpdateRunningRef.current) return;
+      if (info.updateMode !== 'hot' || !info.hotUpdate) return;
+      if (!getAutoUpdateEnabled()) return;
+      if (info.latestVersion === ignoredUpdateVersionRef.current) return;
+      if (autoUpdateSessionAttemptedRef.current.has(info.latestVersion)) return;
+      if (!shouldAttemptAutoHotUpdate(info.latestVersion)) return;
+
+      autoUpdateRunningRef.current = true;
+      autoUpdateSessionAttemptedRef.current.add(info.latestVersion);
+      markAutoHotUpdateAttempted(info.latestVersion);
+      setAutoUpdatingVersion(info.latestVersion);
+      setAutoUpdateProgress({
+        state: 'downloading',
+        percent: 0,
+        receivedBytes: 0,
+        totalBytes: info.hotUpdate.size || 0,
+      });
+
+      void installAppUpdate(info, (next) => {
+        if (!disposed) setAutoUpdateProgress(next);
+      })
+        .then((res) => {
+          if (disposed) return;
+          if (res.ok && res.mode === 'hot') {
+            setAutoUpdateProgress({
+              state: 'installing',
+              percent: 100,
+              receivedBytes: info.hotUpdate?.size || 0,
+              totalBytes: info.hotUpdate?.size || 0,
+            });
+            // 原生层（Electron / Android）会在约 250ms 后自动重载到新版本
+            return;
+          }
+          autoUpdateRunningRef.current = false;
+          setAutoUpdatingVersion('');
+          setAutoUpdateProgress(null);
+        })
+        .catch(() => {
+          if (disposed) return;
+          autoUpdateRunningRef.current = false;
+          setAutoUpdatingVersion('');
+          setAutoUpdateProgress(null);
+        });
+    };
+
     const runCheck = (force = false) => {
-      if (disposed || inFlight) return;
+      if (disposed || inFlight || autoUpdateRunningRef.current) return;
       if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
       const now = Date.now();
       if (!force && now - lastCheckedAt < 3 * 60 * 1000) return;
@@ -254,6 +324,7 @@ export default function App() {
           if (disposed || controller.signal.aborted) return;
           if (result.hasUpdate) {
             setAvailableUpdate(result);
+            triggerAutoHotUpdate(result);
           } else {
             setAvailableUpdate(null);
           }
@@ -264,7 +335,7 @@ export default function App() {
         });
     };
 
-    const timer = window.setTimeout(() => runCheck(true), 2000);
+    const timer = window.setTimeout(() => runCheck(true), 1500);
     const interval = window.setInterval(() => {
       if (document.visibilityState === 'visible') runCheck(false);
     }, 10 * 60 * 1000);
@@ -1312,7 +1383,28 @@ export default function App() {
           </div>
         </div>
       )}
-      {ready && availableUpdate?.hasUpdate && availableUpdate.latestVersion !== ignoredUpdateVersion && (
+      {ready && autoUpdatingVersion && autoUpdateProgress ? (
+        <div className="app-update-top-bar" role="status" aria-live="polite">
+          <span>
+            {autoUpdateProgress.state === 'installing'
+              ? t(
+                  `✨ 已自动更新到最新版 v${autoUpdatingVersion}，正在刷新界面…`,
+                  `✨ Auto-updated to v${autoUpdatingVersion}, reloading…`,
+                )
+              : t(
+                  `✨ 正在自动更新到最新版 v${autoUpdatingVersion}${autoUpdateProgress.percent > 0 ? `（${autoUpdateProgress.percent}%）` : '…'}`,
+                  `✨ Auto-updating to v${autoUpdatingVersion}${autoUpdateProgress.percent > 0 ? ` (${autoUpdateProgress.percent}%)` : '…'}`,
+                )}
+          </span>
+          {autoUpdateProgress.state !== 'installing' && (
+            <div className="app-update-top-actions">
+              <button type="button" className="text-button" onClick={() => void cancelAutoUpdate()}>
+                {t('取消', 'Cancel')}
+              </button>
+            </div>
+          )}
+        </div>
+      ) : ready && availableUpdate?.hasUpdate && availableUpdate.latestVersion !== ignoredUpdateVersion && (
         <div className="app-update-top-bar" role="status">
           <span>
             {t(

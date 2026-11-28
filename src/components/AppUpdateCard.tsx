@@ -5,10 +5,13 @@ import {
   checkForAppUpdate,
   detectAppPlatform,
   formatBytes,
+  getAutoUpdateEnabled,
   getCurrentAppVersion,
   installAppUpdate,
+  isNativeAppPlatform,
   platformDisplayName,
   reopenDownloadedAndroidApk,
+  setAutoUpdateEnabled,
   type AppPlatform,
   type AppUpdateInfo,
   type AppUpdateProgress,
@@ -52,6 +55,18 @@ export default function AppUpdateCard({
   const [progress, setProgress] = useState<AppUpdateProgress | null>(null);
   const [statusNote, setStatusNote] = useState('');
   const [errorText, setErrorText] = useState('');
+  const [autoUpdateEnabled, setAutoUpdateEnabledState] = useState(() => getAutoUpdateEnabled());
+  const isNativePlatform = isNativeAppPlatform();
+
+  function handleToggleAutoUpdate(next: boolean) {
+    setAutoUpdateEnabledState(next);
+    setAutoUpdateEnabled(next);
+    onNotice?.(
+      next
+        ? t('已开启：每次打开应用时自动热更新到最新版。', 'Auto hot-update on launch enabled.')
+        : t('已关闭自动更新，发现新版本时将仅顶部提醒。', 'Auto-update disabled. Updates will only show a banner.'),
+    );
+  }
 
   useEffect(() => {
     void getCurrentAppVersion().then(setCurrentVersion);
@@ -185,12 +200,23 @@ export default function AppUpdateCard({
       <div className="card-heading app-update-head">
         <div>
           <h2 id="app-update-card-title">{t('检查应用更新', 'Check for Updates')}</h2>
-          <p className="muted">{t('日常更新支持应用内几秒无感热更新，遇底层大改动时自动切换完整安装包升级，保留全部本地旅行数据。', 'Routine updates apply in seconds via in-app hot update; core upgrades switch to full installer while preserving all local travel data.')}</p>
+          <p className="muted">{t('默认每次打开应用自动无感热更新到最新版，遇底层大改动时自动弹出提示切换完整安装包升级，保留全部本地旅行数据。', 'Automatically hot-updates on launch by default; core upgrades prompt for a full installer while preserving all local travel data.')}</p>
         </div>
         <span className="app-update-ver-pill">
           {platformLabel(platform, isEn)} · v{currentVersion}
         </span>
       </div>
+
+      {isNativePlatform && (
+        <label className="app-update-auto-toggle">
+          <input
+            type="checkbox"
+            checked={autoUpdateEnabled}
+            onChange={(e) => handleToggleAutoUpdate(e.target.checked)}
+          />
+          <span>{t('每次打开应用时自动更新到最新版（仅热更新，遇底层升级仍弹窗提示）', 'Auto-update on launch (hot updates only; core upgrades still prompt)')}</span>
+        </label>
+      )}
 
       {hasUpdate && info && (
         <div className="app-update-banner-box" role="status">

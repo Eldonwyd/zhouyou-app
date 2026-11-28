@@ -799,3 +799,56 @@ export function formatBytes(bytes: number): string {
   if (bytes >= 1024 ** 2) return `${(bytes / 1024 ** 2).toFixed(1)} MB`;
   return `${Math.ceil(bytes / 1024)} KB`;
 }
+
+const AUTO_UPDATE_STORAGE_KEY = 'zhouyou-auto-update-enabled';
+const AUTO_HOT_ATTEMPT_STORAGE_KEY = 'zhouyou-auto-hot-attempt';
+const AUTO_HOT_COOLDOWN_MS = 10 * 60 * 1000;
+
+/** 是否开启“每次打开应用自动热更新到最新版”（默认开启）。 */
+export function getAutoUpdateEnabled(): boolean {
+  try {
+    const raw = localStorage.getItem(AUTO_UPDATE_STORAGE_KEY);
+    if (raw === '0' || raw === 'false') return false;
+    return true;
+  } catch {
+    return true;
+  }
+}
+
+export function setAutoUpdateEnabled(enabled: boolean): void {
+  try {
+    localStorage.setItem(AUTO_UPDATE_STORAGE_KEY, enabled ? '1' : '0');
+  } catch {
+    /* ignore storage error */
+  }
+}
+
+/**
+ * 判定本次是否允许对指定目标版本自动静默发起热更新。
+ * 同一目标版本在 10 分钟冷却期内最多自动尝试 1 次，防止极端环境下热更新未能生效导致重载死循环。
+ */
+export function shouldAttemptAutoHotUpdate(targetVersion: string, now = Date.now()): boolean {
+  const clean = extractVersionFromTag(targetVersion);
+  if (!clean) return false;
+  try {
+    const raw = localStorage.getItem(AUTO_HOT_ATTEMPT_STORAGE_KEY);
+    if (!raw) return true;
+    const parsed = JSON.parse(raw) as { version?: string; at?: number };
+    if (parsed?.version === clean && typeof parsed.at === 'number' && now - parsed.at < AUTO_HOT_COOLDOWN_MS) {
+      return false;
+    }
+    return true;
+  } catch {
+    return true;
+  }
+}
+
+export function markAutoHotUpdateAttempted(targetVersion: string, now = Date.now()): void {
+  const clean = extractVersionFromTag(targetVersion);
+  if (!clean) return;
+  try {
+    localStorage.setItem(AUTO_HOT_ATTEMPT_STORAGE_KEY, JSON.stringify({ version: clean, at: now }));
+  } catch {
+    /* ignore storage error */
+  }
+}

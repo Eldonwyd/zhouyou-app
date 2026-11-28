@@ -3633,6 +3633,22 @@ input, select, textarea { border-radius: 10px; }
   white-space: nowrap;
   flex-shrink: 0;
 }
+.app-update-auto-toggle {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0 0 12px;
+  font-size: 13px;
+  color: var(--ink);
+  cursor: pointer;
+}
+.app-update-auto-toggle > input[type="checkbox"] {
+  width: 16px;
+  height: 16px;
+  accent-color: var(--warm-green, #2f7d57);
+  flex: none;
+  cursor: pointer;
+}
 .app-update-banner-box {
   margin: 0 0 12px;
   padding: 12px 14px;
