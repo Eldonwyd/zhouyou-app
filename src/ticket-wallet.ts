@@ -1,4 +1,5 @@
 import type { BookingRecord } from './planner-types';
+import { loadNationalMap } from './map-data';
 
 export type TicketKind = 'train' | 'flight' | 'toll' | 'bus' | 'ferry' | 'ticket';
 
@@ -933,57 +934,90 @@ export async function renderTripRouteMapPng(tripTitle: string, tickets: TravelTi
     84,
   );
 
-  // 地图画布区域
+  // 地图画布区域（使用真实离线中国行政区划底图，柔和浅蓝水面 + 暖羊皮纸陆地）
   const mx = 36;
   const my = 108;
   const mw = W - 72;
   const mh = mapH;
   drawRoundedRect(ctx, mx, my, mw, mh, 20);
-  ctx.fillStyle = '#15120f';
+  const oceanGrad = ctx.createLinearGradient(mx, my, mx, my + mh);
+  oceanGrad.addColorStop(0, '#e7f2fa');
+  oceanGrad.addColorStop(1, '#f3f8fc');
+  ctx.fillStyle = oceanGrad;
   ctx.fill();
-  ctx.strokeStyle = 'rgba(218, 178, 118, 0.28)';
+  ctx.strokeStyle = 'rgba(186, 165, 146, 0.55)';
   ctx.lineWidth = 1.5;
   ctx.stroke();
 
-  // 经纬网格底纹
   ctx.save();
   drawRoundedRect(ctx, mx, my, mw, mh, 20);
   ctx.clip();
-  ctx.strokeStyle = 'rgba(218, 178, 118, 0.08)';
-  ctx.lineWidth = 1;
-  for (let gx = mx + 50; gx < mx + mw; gx += 60) {
-    ctx.beginPath(); ctx.moveTo(gx, my); ctx.lineTo(gx, my + mh); ctx.stroke();
-  }
-  for (let gy = my + 50; gy < my + mh; gy += 60) {
-    ctx.beginPath(); ctx.moveTo(mx, gy); ctx.lineTo(mx + mw, gy); ctx.stroke();
-  }
 
-  // 计算坐标投影
+  // 计算保持真实长宽比的坐标投影
   const allCoords = segments.flatMap((s) => [s.from.coord, s.to.coord]);
   const lngs = allCoords.map((c) => c[0]);
   const lats = allCoords.map((c) => c[1]);
-  let minLng = Math.min(...lngs, 100);
-  let maxLng = Math.max(...lngs, 120);
-  let minLat = Math.min(...lats, 24);
-  let maxLat = Math.max(...lats, 40);
-  if (allCoords.length > 0) {
-    minLng = Math.min(...lngs);
-    maxLng = Math.max(...lngs);
-    minLat = Math.min(...lats);
-    maxLat = Math.max(...lats);
+  const rawMinLng = allCoords.length > 0 ? Math.min(...lngs) : 100;
+  const rawMaxLng = allCoords.length > 0 ? Math.max(...lngs) : 120;
+  const rawMinLat = allCoords.length > 0 ? Math.min(...lats) : 24;
+  const rawMaxLat = allCoords.length > 0 ? Math.max(...lats) : 40;
+  const midLat = (rawMinLat + rawMaxLat) / 2;
+  const cosLat = Math.max(0.45, Math.cos((midLat * Math.PI) / 180));
+  let spanLng = Math.max(4.8, (rawMaxLng - rawMinLng) * 1.48);
+  let spanLat = Math.max(3.2, (rawMaxLat - rawMinLat) * 1.56);
+  const targetRatio = mw / mh;
+  const currentRatio = (spanLng * cosLat) / spanLat;
+  if (currentRatio > targetRatio) {
+    spanLat = (spanLng * cosLat) / targetRatio;
+  } else {
+    spanLng = (spanLat * targetRatio) / cosLat;
   }
-  const lngSpan = Math.max(2.5, maxLng - minLng);
-  const latSpan = Math.max(2.0, maxLat - minLat);
-  const padLng = lngSpan * 0.22;
-  const padLat = latSpan * 0.24;
-  minLng -= padLng; maxLng += padLng;
-  minLat -= padLat; maxLat += padLat;
+  const centerLng = (rawMinLng + rawMaxLng) / 2;
+  const centerLat = (rawMinLat + rawMaxLat) / 2;
+  const minLng = centerLng - spanLng / 2;
+  const maxLng = centerLng + spanLng / 2;
+  const minLat = centerLat - spanLat / 2;
+  const maxLat = centerLat + spanLat / 2;
 
   const project = ([lng, lat]: [number, number]): [number, number] => {
     const px = mx + ((lng - minLng) / (maxLng - minLng)) * mw;
     const py = my + mh - ((lat - minLat) / (maxLat - minLat)) * mh;
     return [px, py];
   };
+
+  // 绘制真实中国省份矢量底图
+  const chinaGeo = await loadNationalMap().catch(() => null);
+  if (chinaGeo) {
+    ctx.fillStyle = '#fffcf6';
+    ctx.strokeStyle = '#d9cab9';
+    ctx.lineWidth = 1.1;
+    ctx.lineJoin = 'round';
+    const traceRings = (rings: number[][][]) => {
+      for (const ring of rings) {
+        if (ring.length < 3) continue;
+        const step = ring.length > 260 ? 3 : ring.length > 100 ? 2 : 1;
+        ctx.beginPath();
+        for (let i = 0; i < ring.length; i += step) {
+          const [px, py] = project([ring[i][0], ring[i][1]]);
+          if (i === 0) ctx.moveTo(px, py);
+          else ctx.lineTo(px, py);
+        }
+        ctx.closePath();
+        ctx.fill();
+        ctx.stroke();
+      }
+    };
+    for (const feature of chinaGeo.features) {
+      const { type, coordinates } = feature.geometry;
+      if (type === 'Polygon') {
+        traceRings(coordinates as number[][][]);
+      } else {
+        for (const poly of coordinates as number[][][][]) {
+          traceRings(poly);
+        }
+      }
+    }
+  }
 
   // 绘制每一段轨迹
   segments.forEach((seg, idx) => {
@@ -995,17 +1029,23 @@ export async function renderTripRouteMapPng(tripTitle: string, tickets: TravelTi
     const dx = x2 - x1;
     const dy = y2 - y1;
     const dist = Math.hypot(dx, dy) || 1;
-    const curveFactor = seg.ticket.kind === 'flight' ? 0.26 : 0.14;
+    const curveFactor = seg.ticket.kind === 'flight' ? 0.24 : 0.14;
     const sign = idx % 2 === 0 ? -1 : 1;
     const ctrlX = midX + (-dy / dist) * dist * curveFactor * sign;
     const ctrlY = midY + (dx / dist) * dist * curveFactor * sign;
 
-    // 发光外描边
+    // 柔和白边 + 彩色轨迹线
     ctx.save();
+    ctx.strokeStyle = 'rgba(255, 255, 255, 0.85)';
+    ctx.lineWidth = seg.ticket.kind === 'flight' ? 5.2 : 6;
+    ctx.lineCap = 'round';
+    ctx.beginPath();
+    ctx.moveTo(x1, y1);
+    ctx.quadraticCurveTo(ctrlX, ctrlY, x2, y2);
+    ctx.stroke();
+
     ctx.strokeStyle = color;
     ctx.lineWidth = seg.ticket.kind === 'flight' ? 3 : 3.6;
-    ctx.shadowColor = color;
-    ctx.shadowBlur = 12;
     if (seg.ticket.kind === 'flight') ctx.setLineDash([8, 6]);
     ctx.beginPath();
     ctx.moveTo(x1, y1);
@@ -1013,22 +1053,25 @@ export async function renderTripRouteMapPng(tripTitle: string, tickets: TravelTi
     ctx.stroke();
     ctx.restore();
 
-    // 曲线中点徽章
-    const bx = 0.25 * x1 + 0.5 * ctrlX + 0.25 * x2;
-    const by = 0.25 * y1 + 0.5 * ctrlY + 0.25 * y2;
-    const badgeText = `${TICKET_KIND_META[seg.ticket.kind].icon} ${seg.ticket.code || `${seg.distanceKm}km`}`;
-    ctx.font = '700 12px "PingFang SC", sans-serif';
-    const tw = ctx.measureText(badgeText).width + 18;
-    drawRoundedRect(ctx, bx - tw / 2, by - 13, tw, 26, 13);
-    ctx.fillStyle = 'rgba(22, 18, 14, 0.9)';
-    ctx.fill();
-    ctx.strokeStyle = color;
-    ctx.lineWidth = 1.4;
-    ctx.stroke();
-    ctx.fillStyle = '#f8efe2';
-    ctx.textAlign = 'center';
-    ctx.textBaseline = 'middle';
-    ctx.fillText(badgeText, bx, by);
+    // 曲线中点浅色徽章
+    if (dist >= 46) {
+      const bx = 0.25 * x1 + 0.5 * ctrlX + 0.25 * x2;
+      const by = 0.25 * y1 + 0.5 * ctrlY + 0.25 * y2;
+      const rawCode = seg.ticket.code || `${seg.distanceKm}km`;
+      const badgeText = `${TICKET_KIND_META[seg.ticket.kind].icon} ${rawCode.length > 9 ? `${rawCode.slice(0, 8)}…` : rawCode}`;
+      ctx.font = '700 12px "PingFang SC", sans-serif';
+      const tw = ctx.measureText(badgeText).width + 18;
+      drawRoundedRect(ctx, bx - tw / 2, by - 13, tw, 26, 13);
+      ctx.fillStyle = 'rgba(255, 252, 247, 0.95)';
+      ctx.fill();
+      ctx.strokeStyle = color;
+      ctx.lineWidth = 1.4;
+      ctx.stroke();
+      ctx.fillStyle = '#2a221d';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(badgeText, bx, by);
+    }
   });
 
   // 绘制城市节点
@@ -1042,21 +1085,25 @@ export async function renderTripRouteMapPng(tripTitle: string, tickets: TravelTi
     const [nx, ny] = project(node.coord);
     ctx.beginPath();
     ctx.arc(nx, ny, 11, 0, Math.PI * 2);
-    ctx.fillStyle = '#e2a452';
+    ctx.fillStyle = '#dc563c';
     ctx.fill();
-    ctx.strokeStyle = '#15120f';
-    ctx.lineWidth = 2.5;
+    ctx.strokeStyle = '#fffcf6';
+    ctx.lineWidth = 2.6;
     ctx.stroke();
 
-    ctx.fillStyle = '#1b1510';
+    ctx.fillStyle = '#ffffff';
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
     ctx.font = '800 11px sans-serif';
     ctx.fillText(String(node.order), nx, ny + 0.5);
 
-    ctx.fillStyle = '#f8e9d6';
-    ctx.font = '700 15px "PingFang SC", sans-serif';
-    ctx.fillText(node.name, nx, ny - 22);
+    ctx.font = '800 15px "PingFang SC", sans-serif';
+    ctx.strokeStyle = '#fffcf6';
+    ctx.lineWidth = 4;
+    ctx.lineJoin = 'round';
+    ctx.strokeText(node.name, nx, ny - 21);
+    ctx.fillStyle = '#26201c';
+    ctx.fillText(node.name, nx, ny - 21);
   }
   ctx.restore();
 

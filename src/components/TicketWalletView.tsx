@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import type { Journey } from '../types';
+import type { AdministrativeGeoJSON, Journey } from '../types';
 import type { BookingRecord } from '../planner-types';
+import { getCachedNationalMap, loadNationalMap } from '../map-data';
 import { createLocalId, currency, downloadBlob, localDay } from '../utils';
 import { plannerApi } from '../planner-api';
 import {
@@ -204,7 +205,7 @@ function TicketRouteEmptyArt() {
   );
 }
 
-/** 互动 SVG 出行路线图预览组件 */
+/** 互动 SVG 出行路线图预览组件（基于真实离线中国行政区划底图） */
 export function TicketRouteSvgPreview({
   tickets,
   onAddTicket,
@@ -213,6 +214,18 @@ export function TicketRouteSvgPreview({
   onAddTicket?: () => void;
 }) {
   const segments = useMemo(() => extractRouteSegments(tickets), [tickets]);
+  const [chinaGeo, setChinaGeo] = useState<AdministrativeGeoJSON | null>(() => getCachedNationalMap());
+
+  useEffect(() => {
+    if (chinaGeo) return;
+    let active = true;
+    void loadNationalMap()
+      .then((geo) => {
+        if (active) setChinaGeo(geo);
+      })
+      .catch(() => {});
+    return () => { active = false; };
+  }, [chinaGeo]);
 
   if (segments.length === 0) {
     return (
@@ -237,19 +250,58 @@ export function TicketRouteSvgPreview({
   const rawMaxLng = Math.max(...lngs);
   const rawMinLat = Math.min(...lats);
   const rawMaxLat = Math.max(...lats);
-  const lngSpan = Math.max(2.2, rawMaxLng - rawMinLng);
-  const latSpan = Math.max(1.8, rawMaxLat - rawMinLat);
-  const minLng = rawMinLng - lngSpan * 0.2;
-  const maxLng = rawMaxLng + lngSpan * 0.2;
-  const minLat = rawMinLat - latSpan * 0.22;
-  const maxLat = rawMaxLat + latSpan * 0.22;
+  const midLat = (rawMinLat + rawMaxLat) / 2;
+  const cosLat = Math.max(0.45, Math.cos((midLat * Math.PI) / 180));
 
   const W = 720;
-  const H = 380;
+  const H = 400;
+  let spanLng = Math.max(4.8, (rawMaxLng - rawMinLng) * 1.48);
+  let spanLat = Math.max(3.2, (rawMaxLat - rawMinLat) * 1.56);
+  // Keep map aspect ratio natural (no squished China silhouette)
+  const targetRatio = W / H;
+  const currentRatio = (spanLng * cosLat) / spanLat;
+  if (currentRatio > targetRatio) {
+    spanLat = (spanLng * cosLat) / targetRatio;
+  } else {
+    spanLng = (spanLat * targetRatio) / cosLat;
+  }
+  const centerLng = (rawMinLng + rawMaxLng) / 2;
+  const centerLat = (rawMinLat + rawMaxLat) / 2;
+  const minLng = centerLng - spanLng / 2;
+  const maxLng = centerLng + spanLng / 2;
+  const minLat = centerLat - spanLat / 2;
+  const maxLat = centerLat + spanLat / 2;
+
   const project = ([lng, lat]: [number, number]): [number, number] => [
     ((lng - minLng) / (maxLng - minLng)) * W,
     H - ((lat - minLat) / (maxLat - minLat)) * H,
   ];
+
+  const provincePaths = useMemo(() => {
+    if (!chinaGeo) return [];
+    const buildRings = (rings: number[][][]): string =>
+      rings
+        .map((ring) => {
+          if (ring.length < 3) return '';
+          const step = ring.length > 260 ? 3 : ring.length > 100 ? 2 : 1;
+          let d = '';
+          for (let i = 0; i < ring.length; i += step) {
+            const [x, y] = project([ring[i][0], ring[i][1]]);
+            d += `${i === 0 ? 'M' : 'L'}${x.toFixed(1)} ${y.toFixed(1)} `;
+          }
+          return `${d}Z`;
+        })
+        .filter(Boolean)
+        .join(' ');
+
+    return chinaGeo.features.map((feature) => {
+      const { type, coordinates } = feature.geometry;
+      const d = type === 'Polygon'
+        ? buildRings(coordinates as number[][][])
+        : (coordinates as number[][][][]).map((poly) => buildRings(poly)).join(' ');
+      return { id: String(feature.properties.adcode), d };
+    });
+  }, [chinaGeo, minLng, maxLng, minLat, maxLat]);
 
   const uniqueNodes: Array<{ name: string; coord: [number, number]; order: number }> = [];
   const seen = new Set<string>();
@@ -268,69 +320,112 @@ export function TicketRouteSvgPreview({
     <div className="ticket-route-svg-wrap">
       <svg viewBox={`0 0 ${W} ${H}`} className="ticket-route-svg" role="img" aria-label="出行路线图">
         <defs>
-          <pattern id="zyRouteGrid" width="48" height="48" patternUnits="userSpaceOnUse">
-            <path d="M 48 0 L 0 0 0 48" fill="none" stroke="rgba(218, 178, 118, 0.1)" strokeWidth="1" />
-          </pattern>
+          <linearGradient id="zyRouteOcean" x1="0" y1="0" x2="0" y2="1">
+            <stop offset="0%" stopColor="#e7f2fa" />
+            <stop offset="100%" stopColor="#f3f8fc" />
+          </linearGradient>
+          <clipPath id="zyRouteMapClip">
+            <rect x="0" y="0" width={W} height={H} rx="16" />
+          </clipPath>
         </defs>
-        <rect x="0" y="0" width={W} height={H} rx="16" fill="#171310" />
-        <rect x="0" y="0" width={W} height={H} rx="16" fill="url(#zyRouteGrid)" />
+        <g clipPath="url(#zyRouteMapClip)">
+          <rect x="0" y="0" width={W} height={H} fill="url(#zyRouteOcean)" />
 
-        {segments.map((seg, idx) => {
-          const [x1, y1] = project(seg.from.coord);
-          const [x2, y2] = project(seg.to.coord);
-          const midX = (x1 + x2) / 2;
-          const midY = (y1 + y2) / 2;
-          const dx = x2 - x1;
-          const dy = y2 - y1;
-          const dist = Math.hypot(dx, dy) || 1;
-          const curve = seg.ticket.kind === 'flight' ? 0.25 : 0.14;
-          const sign = idx % 2 === 0 ? -1 : 1;
-          const cx = midX + (-dy / dist) * dist * curve * sign;
-          const cy = midY + (dx / dist) * dist * curve * sign;
-          const bx = 0.25 * x1 + 0.5 * cx + 0.25 * x2;
-          const by = 0.25 * y1 + 0.5 * cy + 0.25 * y2;
-          const color = TICKET_KIND_META[seg.ticket.kind].routeColor;
-          return (
-            <g key={seg.ticket.id}>
-              <path
-                d={`M ${x1} ${y1} Q ${cx} ${cy} ${x2} ${y2}`}
-                fill="none"
-                stroke={color}
-                strokeWidth={seg.ticket.kind === 'flight' ? 2.6 : 3.2}
-                strokeDasharray={seg.ticket.kind === 'flight' ? '7 5' : undefined}
-                strokeLinecap="round"
-              />
-              <rect
-                x={bx - 42}
-                y={by - 12}
-                width="84"
-                height="24"
-                rx="12"
-                fill="rgba(20, 16, 13, 0.92)"
-                stroke={color}
-                strokeWidth="1.2"
-              />
-              <text x={bx} y={by + 4} textAnchor="middle" fill="#f8efe2" fontSize="11" fontWeight="700">
-                {seg.ticket.code || `${seg.distanceKm}km`}
-              </text>
-            </g>
-          );
-        })}
+          {/* 真实中国行政区划矢量底图 */}
+          {provincePaths.map((prov) => (
+            <path
+              key={prov.id}
+              d={prov.d}
+              fill="#fffcf6"
+              stroke="#d9cab9"
+              strokeWidth="1.05"
+              strokeLinejoin="round"
+            />
+          ))}
 
-        {uniqueNodes.map((node) => {
-          const [nx, ny] = project(node.coord);
-          return (
-            <g key={node.name}>
-              <circle cx={nx} cy={ny} r="10" fill="#e2a452" stroke="#171310" strokeWidth="2.5" />
-              <text x={nx} y={ny + 3.5} textAnchor="middle" fill="#1a1410" fontSize="10.5" fontWeight="800">
-                {node.order}
-              </text>
-              <text x={nx} y={ny - 16} textAnchor="middle" fill="#f7e8d4" fontSize="13.5" fontWeight="700">
-                {node.name}
-              </text>
-            </g>
-          );
-        })}
+          {segments.map((seg, idx) => {
+            const [x1, y1] = project(seg.from.coord);
+            const [x2, y2] = project(seg.to.coord);
+            const midX = (x1 + x2) / 2;
+            const midY = (y1 + y2) / 2;
+            const dx = x2 - x1;
+            const dy = y2 - y1;
+            const dist = Math.hypot(dx, dy) || 1;
+            const curve = seg.ticket.kind === 'flight' ? 0.24 : 0.14;
+            const sign = idx % 2 === 0 ? -1 : 1;
+            const cx = midX + (-dy / dist) * dist * curve * sign;
+            const cy = midY + (dx / dist) * dist * curve * sign;
+            const bx = 0.25 * x1 + 0.5 * cx + 0.25 * x2;
+            const by = 0.25 * y1 + 0.5 * cy + 0.25 * y2;
+            const color = TICKET_KIND_META[seg.ticket.kind].routeColor;
+            const rawLabel = seg.ticket.code || `${seg.distanceKm}km`;
+            const shortLabel = rawLabel.length > 9 ? `${rawLabel.slice(0, 8)}…` : rawLabel;
+            const pillW = Math.max(66, Math.min(104, shortLabel.length * 8.5 + 22));
+            return (
+              <g key={seg.ticket.id}>
+                <path
+                  d={`M ${x1} ${y1} Q ${cx} ${cy} ${x2} ${y2}`}
+                  fill="none"
+                  stroke="#ffffff"
+                  strokeWidth={seg.ticket.kind === 'flight' ? 5 : 5.6}
+                  strokeLinecap="round"
+                  opacity="0.78"
+                />
+                <path
+                  d={`M ${x1} ${y1} Q ${cx} ${cy} ${x2} ${y2}`}
+                  fill="none"
+                  stroke={color}
+                  strokeWidth={seg.ticket.kind === 'flight' ? 2.6 : 3.2}
+                  strokeDasharray={seg.ticket.kind === 'flight' ? '7 5' : undefined}
+                  strokeLinecap="round"
+                />
+                {dist >= 46 && (
+                  <>
+                    <rect
+                      x={bx - pillW / 2}
+                      y={by - 11.5}
+                      width={pillW}
+                      height="23"
+                      rx="11.5"
+                      fill="rgba(255, 252, 247, 0.95)"
+                      stroke={color}
+                      strokeWidth="1.35"
+                    />
+                    <text x={bx} y={by + 4} textAnchor="middle" fill="#2a221d" fontSize="11" fontWeight="700">
+                      {shortLabel}
+                    </text>
+                  </>
+                )}
+              </g>
+            );
+          })}
+
+          {uniqueNodes.map((node) => {
+            const [nx, ny] = project(node.coord);
+            return (
+              <g key={node.name}>
+                <circle cx={nx} cy={ny} r="10.5" fill="#dc563c" stroke="#fffcf6" strokeWidth="2.6" />
+                <text x={nx} y={ny + 3.5} textAnchor="middle" fill="#ffffff" fontSize="10.5" fontWeight="800">
+                  {node.order}
+                </text>
+                <text
+                  x={nx}
+                  y={ny - 15}
+                  textAnchor="middle"
+                  fill="#26201c"
+                  stroke="#fffcf6"
+                  strokeWidth="4"
+                  paintOrder="stroke"
+                  fontSize="13.5"
+                  fontWeight="800"
+                >
+                  {node.name}
+                </text>
+              </g>
+            );
+          })}
+        </g>
+        <rect x="0.75" y="0.75" width={W - 1.5} height={H - 1.5} rx="15.5" fill="none" stroke="rgba(186, 165, 146, 0.55)" strokeWidth="1.5" />
       </svg>
     </div>
   );
