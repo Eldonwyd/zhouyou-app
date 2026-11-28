@@ -1119,6 +1119,7 @@ export default function PlannerWorkspace(props: PlannerWorkspaceProps) {
   }));
   const [recommendations, setRecommendations] = useState<DestinationRecommendation[]>([]);
   const [recommendationSources, setRecommendationSources] = useState<PlannerSource[]>([]);
+  const [selectedDiscoverKeys, setSelectedDiscoverKeys] = useState<string[]>([]);
   const [durations, setDurations] = useState<
     Array<{ days: number; title: string; reason: string }>
   >([]);
@@ -1579,6 +1580,7 @@ export default function PlannerWorkspace(props: PlannerWorkspaceProps) {
       await rememberBase(discover.base);
       setRecommendations(Array.isArray(result.recommendations) ? result.recommendations : []);
       setRecommendationSources(Array.isArray(result.sources) ? result.sources : []);
+      setSelectedDiscoverKeys([]);
     }, recommend);
   }
   /** Duration discovery is a separate step: the user's selection becomes the
@@ -2108,12 +2110,53 @@ export default function PlannerWorkspace(props: PlannerWorkspaceProps) {
       ...freshPlannerRequest(destination, discover.base),
       startDate: discover.startDate,
       endDate: discover.endDate,
+      notes: discover.notes,
       luggageMode: discover.luggageMode ?? 'suitcase',
       ...(discover.references?.length ? { references: discover.references, referenceMode: discover.referenceMode } : {}),
     });
     setCreating(true);
     setDurations([]);
     setTab('itineraries');
+  }
+
+  function discoverItemKey(item: DestinationRecommendation, index: number): string {
+    return `${item.destination}|${item.title}|${index}`;
+  }
+
+  function toggleDiscoverSelection(key: string) {
+    setSelectedDiscoverKeys((prev) =>
+      prev.includes(key) ? prev.filter((item) => item !== key) : [...prev, key],
+    );
+  }
+
+  function startForSelectedDiscover() {
+    const picked = recommendations.filter((item, index) =>
+      selectedDiscoverKeys.includes(discoverItemKey(item, index)),
+    );
+    if (picked.length === 0) return;
+    if (picked.length === 1) {
+      startFor(picked[0].destination);
+      return;
+    }
+    const uniqueDestinations = [...new Set(picked.map((item) => item.destination.trim()).filter(Boolean))];
+    const combinedDest = uniqueDestinations.join('、');
+    const summaryLines = picked.map((item) => `${item.title}（${item.destination}）`).join('；');
+    const synthesisNote = `请综合串联以下用户自选的 ${picked.length} 个目的地/景点，按顺路度合理分配每天路线与城际交通：${summaryLines}`;
+    const mergedNotes = discover.notes.trim()
+      ? `${synthesisNote}\n补充要求：${discover.notes.trim()}`
+      : synthesisNote;
+    setRequest({
+      ...freshPlannerRequest(combinedDest, discover.base),
+      startDate: discover.startDate,
+      endDate: discover.endDate,
+      notes: mergedNotes,
+      luggageMode: discover.luggageMode ?? 'suitcase',
+      ...(discover.references?.length ? { references: discover.references, referenceMode: discover.referenceMode } : {}),
+    });
+    setCreating(true);
+    setDurations([]);
+    setTab('itineraries');
+    props.onNotice(`已将选中的 ${picked.length} 个地点打包为必去清单，确认天数与偏好后即可一键综合生成顺路行程。`);
   }
 
   async function savePackingList(packingList: PackingList) {
@@ -2548,13 +2591,13 @@ export default function PlannerWorkspace(props: PlannerWorkspaceProps) {
           >
             <div className="planner-input-grid">
               <label>
-                {t('范围', 'Region')}
+                {t('探索范围（可留空，支持自然语言）', 'Region / Scope (optional, free text)')}
                 <input
                   value={discover.destination}
                   onChange={(event) =>
                     setDiscover({ ...discover, destination: event.target.value })
                   }
-                  placeholder={t('留空推荐全国，也可填写省份', 'Leave blank for nationwide, or enter a province')}
+                  placeholder={t('如：西南地区、江浙沪高铁2小时圈、暖冬海边（留空则全国推荐）', 'e.g. Southwest China, 2h HSR from Shanghai (blank for nationwide)')}
                 />
               </label>
               <label>
@@ -2583,6 +2626,22 @@ export default function PlannerWorkspace(props: PlannerWorkspaceProps) {
                 />
               </label>
             </div>
+            <div className="discover-scope-chips" aria-label={t('快捷范围参考', 'Quick scope ideas')}>
+              <span className="discover-scope-label">{t('试试这样说：', 'Try:')}</span>
+              {['西南地区', '江浙沪', '川西', '大西北', '暖冬海边', '东北冰雪'].map((scope) => {
+                const active = discover.destination.trim() === scope;
+                return (
+                  <button
+                    key={scope}
+                    type="button"
+                    className={`discover-scope-chip${active ? ' is-active' : ''}`}
+                    onClick={() => setDiscover({ ...discover, destination: active ? '' : scope })}
+                  >
+                    {scope}
+                  </button>
+                );
+              })}
+            </div>
             <label>
               {t('补充要求（可任意填写）', 'Notes (optional)')}
               <textarea
@@ -2607,52 +2666,109 @@ export default function PlannerWorkspace(props: PlannerWorkspaceProps) {
                 {t('今天', 'Today')}
               </button>
               <button className="primary" disabled={busy}>
-                {discover.destination
-                  ? t('AI 推荐省内玩法', 'AI Recommend Regional Ideas')
+                {discover.destination.trim()
+                  ? t('AI 按范围推荐候选地点', 'AI Recommend in This Scope')
                   : t('AI 推荐全国当季目的地', 'AI Recommend Seasonal Picks')}
               </button>
             </div>
           </form>
+          {recommendations.length > 1 && (
+            <div className="discover-multi-hint">
+              <span>✦ {t('可勾选多个心动的地点，底部一键综合串联成一份顺路行程', 'Select multiple spots below to synthesize one combined route')}</span>
+            </div>
+          )}
           <div className="planner-recommendation-grid">
-            {recommendations.map((item, index) => (
-              <article className="card planner-recommendation" key={`${item.title}-${index}`}>
-                <PlacePhoto
-                  photo={item.photo}
-                  title={item.title}
-                  city={item.destination}
-                  date={discover.startDate}
-                  autoLoad
-                  onResolved={(photo) =>
-                    setRecommendations((items) =>
-                      items.map((value, ordinal) =>
-                        ordinal === index ? { ...value, photo } : value,
-                      ),
-                    )
-                  }
-                />
-                <div>
-                  <span className="eyebrow">
-                    {item.season} · {item.suggestedDays}
-                  </span>
-                  <h2>{item.title}</h2>
-                  <p>{item.reason}</p>
-                  <p className="muted">{item.access}</p>
-                  <Sources ids={item.sourceIds} sources={recommendationSources} />
-                  <div className="heading-actions">
-                    <button className="primary" onClick={() => startFor(item.destination)}>
-                      用这个目的地规划
-                    </button>
-                    <button
-                      className="secondary"
-                      onClick={() => void saveFavorite(item.title, item.destination, item.reason)}
-                    >
-                      收藏
-                    </button>
+            {recommendations.map((item, index) => {
+              const itemKey = discoverItemKey(item, index);
+              const isSelected = selectedDiscoverKeys.includes(itemKey);
+              return (
+                <article
+                  className={`card planner-recommendation${isSelected ? ' is-selected' : ''}`}
+                  key={`${item.title}-${index}`}
+                >
+                  <PlacePhoto
+                    photo={item.photo}
+                    title={item.title}
+                    city={item.destination}
+                    date={discover.startDate}
+                    autoLoad
+                    onResolved={(photo) =>
+                      setRecommendations((items) =>
+                        items.map((value, ordinal) =>
+                          ordinal === index ? { ...value, photo } : value,
+                        ),
+                      )
+                    }
+                  />
+                  <div>
+                    <div className="discover-card-top-row">
+                      <span className="eyebrow">
+                        {item.season} · {item.suggestedDays}
+                      </span>
+                      <button
+                        type="button"
+                        className={`discover-select-toggle${isSelected ? ' is-selected' : ''}`}
+                        aria-pressed={isSelected}
+                        onClick={() => toggleDiscoverSelection(itemKey)}
+                      >
+                        {isSelected ? t('✓ 已加入备选', '✓ Selected') : t('＋ 加入多选', '+ Select')}
+                      </button>
+                    </div>
+                    <h2>{item.title}</h2>
+                    <p>{item.reason}</p>
+                    <p className="muted">{item.access}</p>
+                    <Sources ids={item.sourceIds} sources={recommendationSources} />
+                    <div className="heading-actions">
+                      <button className="primary" onClick={() => startFor(item.destination)}>
+                        用这个目的地规划
+                      </button>
+                      <button
+                        className="secondary"
+                        onClick={() => void saveFavorite(item.title, item.destination, item.reason)}
+                      >
+                        收藏
+                      </button>
+                    </div>
+                  </div>
+                </article>
+              );
+            })}
+          </div>
+          {selectedDiscoverKeys.length > 0 && (() => {
+            const picked = recommendations
+              .map((item, index) => ({ item, key: discoverItemKey(item, index) }))
+              .filter((entry) => selectedDiscoverKeys.includes(entry.key));
+            if (picked.length === 0) return null;
+            return (
+              <div className="discover-floating-bar" role="region" aria-label={t('已选候选目的地', 'Selected destinations')}>
+                <div className="discover-floating-copy">
+                  <strong>{t(`已选 ${picked.length} 个地点`, `${picked.length} selected`)}</strong>
+                  <div className="discover-floating-chips">
+                    {picked.map(({ item, key }) => (
+                      <span key={key} className="discover-floating-chip">
+                        {item.title}
+                        <button
+                          type="button"
+                          aria-label={t(`移除 ${item.title}`, `Remove ${item.title}`)}
+                          onClick={() => toggleDiscoverSelection(key)}
+                        >
+                          ×
+                        </button>
+                      </span>
+                    ))}
                   </div>
                 </div>
-              </article>
-            ))}
-          </div>
+                <div className="discover-floating-actions">
+                  <button type="button" className="text-button" onClick={() => setSelectedDiscoverKeys([])}>
+                    {t('清空', 'Clear')}
+                  </button>
+                  <button type="button" className="primary" onClick={startForSelectedDiscover}>
+                    {t(`已选 ${picked.length} 个 · 综合生成行程 →`, `Plan ${picked.length} Combined →`)}
+                  </button>
+                </div>
+              </div>
+            );
+          })()}
           {(props.preferences?.favorites.length ?? 0) > 0 && (
             <section className="card planner-favorites">
               <h2>收藏与备用目的地</h2>
