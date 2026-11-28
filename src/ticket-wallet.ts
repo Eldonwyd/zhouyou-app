@@ -1,3 +1,5 @@
+import type { BookingRecord } from './planner-types';
+
 export type TicketKind = 'train' | 'flight' | 'toll' | 'bus' | 'ferry' | 'ticket';
 
 export interface TravelTicket {
@@ -151,6 +153,49 @@ export function saveTicketsToStorage(tickets: TravelTicket[]): void {
   } catch {
     /* ignore storage quota error */
   }
+}
+
+/** 将行程中导入的车票 / 航班 / 门票预订自动同步写入出行票夹（按 booking ID 幂等更新）。 */
+export function upsertBookingToTicketWallet(
+  booking: BookingRecord,
+  tripId: string | null,
+  tripLabel: string,
+): boolean {
+  if (booking.kind !== 'train' && booking.kind !== 'flight' && booking.kind !== 'ticket') {
+    return false;
+  }
+  const fromPlace = (booking.fromLocation || booking.city || '').trim();
+  const toPlace = (booking.toLocation || booking.title || '').trim();
+  if (!fromPlace && !toPlace) return false;
+  const walletId = `booking:${booking.id}`;
+  const existing = loadTicketsFromStorage();
+  const prev = existing.find((item) => item.id === walletId);
+  const record: TravelTicket = {
+    id: walletId,
+    kind: booking.kind,
+    tripId: tripId ?? prev?.tripId ?? null,
+    tripLabel: tripLabel.trim() || prev?.tripLabel || '',
+    date: booking.date || prev?.date || '',
+    time: booking.startTime || prev?.time || '',
+    arriveTime: booking.endTime || prev?.arriveTime || '',
+    fromPlace,
+    toPlace,
+    code: (booking.code || '').trim(),
+    seatOrGate: (booking.seatOrRoom || '').trim(),
+    price: booking.amountYuan != null && Number.isFinite(booking.amountYuan) ? booking.amountYuan : (prev?.price ?? 0),
+    passenger: prev?.passenger ?? '',
+    note: (booking.note || '').trim(),
+    createdAt: prev?.createdAt ?? new Date().toISOString(),
+  };
+  const next = prev
+    ? existing.map((item) => (item.id === walletId ? record : item))
+    : [...existing, record];
+  next.sort((a, b) => `${a.date} ${a.time}`.localeCompare(`${b.date} ${b.time}`));
+  saveTicketsToStorage(next);
+  if (typeof window !== 'undefined') {
+    window.dispatchEvent(new Event('zhouyou-tickets-updated'));
+  }
+  return true;
 }
 
 /** 中国主要城市及热门旅行城市坐标库 [lng, lat] */

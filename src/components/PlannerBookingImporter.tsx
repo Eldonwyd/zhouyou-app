@@ -13,6 +13,7 @@ import {
 import { EXPENSE_LABELS, bookingExpenseCategory, bookingLedgerDates } from '../finance';
 import { currency } from '../utils';
 import ThemedDatePicker from './ThemedDatePicker';
+import { upsertBookingToTicketWallet } from '../ticket-wallet';
 
 const BOOKING_KINDS: BookingKind[] = ['train', 'flight', 'hotel', 'ticket', 'other'];
 
@@ -304,6 +305,7 @@ export function PlannerBookingDialog({ plan, defaultDate = plan?.content.days[0]
         updateLedger: updateLedger && finalized.amountYuan != null,
         ledgerMode,
       });
+      upsertBookingToTicketWallet(finalized, plan?.linkedTripId ?? null, plan?.content.title ?? '');
       // 若一次识别了多条订单，确认完当前条后切到剩余条；只剩一条时关闭弹窗。
       if (drafts.length > 1) {
         const rest = drafts.filter((_, idx) => idx !== activeIndex);

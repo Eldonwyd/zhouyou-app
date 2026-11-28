@@ -24,6 +24,7 @@ import type { AiTravelPlan } from '../planner-types';
 import { provinceDisplayName, useI18n } from '../i18n';
 import type { TourRestrictedFeature } from '../web-tour';
 import ThemedDatePicker from './ThemedDatePicker';
+import ThemedSelect from './ThemedSelect';
 import TicketWalletView, { TicketWalletHeroArt } from './TicketWalletView';
 import { extractRouteSegments, loadTicketsFromStorage } from '../ticket-wallet';
 
@@ -406,16 +407,16 @@ function JourneyEditor({ initial, initialCity, onSave, onCancel, onError, locked
       <label>{t('开始日期', 'Start Date')}<ThemedDatePicker value={startDate} onChange={setStartDate} title={t('开始日期', 'Start Date')} required /></label>
       <label>{t('结束日期', 'End Date')}<ThemedDatePicker value={endDate} min={startDate} onChange={setEndDate} title={t('结束日期', 'End Date')} required /></label>
       <label>{t('同行者（可选）', 'Companions (optional)')}<input value={companions} onChange={(event) => setCompanions(event.target.value)} placeholder={t('用顿号分隔姓名', 'Separate names with commas')} /></label>
-      <label>{t('旅行状态', 'Status')}<select value={status} onChange={(event) => setStatus(event.target.value as NonNullable<Journey['status']>)}><option value="visited">{t('已去过', 'Visited')}</option><option value="planned">{t('计划中', 'Planned')}</option></select></label>
+      <label>{t('旅行状态', 'Status')}<ThemedSelect value={status} title={t('旅行状态', 'Status')} options={[{ value: 'visited', label: t('已去过', 'Visited') }, { value: 'planned', label: t('计划中', 'Planned') }]} onChange={(val) => setStatus(val as NonNullable<Journey['status']>)} /></label>
     </div>
     <div className="city-picker"><strong>{t('这次旅行包含的城市', 'Cities in this trip')}</strong><div className="city-picker-selected">{cities.map((city) => <span key={city.code}>{city.name}<button aria-label={t(`移除 ${city.name}`, `Remove ${city.name}`)} onClick={() => {
       if (lockedCityCodes.includes(city.code)) onError(t('这个城市已有地点，请先保留它', 'This city already has saved places and cannot be removed'));
       else setCities(cities.filter((item) => item.code !== city.code));
     }}>×</button></span>)}</div>
-      <label>{t('添加城市所在省份', 'Province')}<select value={provinceCode} onChange={(event) => setProvinceCode(event.target.value)}><option value="">{t('选择省份', 'Select province')}</option>{provinces.map((province) => {
+      <label>{t('添加城市所在省份', 'Province')}<ThemedSelect value={provinceCode} title={t('选择省份', 'Select province')} options={[{ value: '', label: t('选择省份', 'Select province') }, ...provinces.map((province) => {
         const pCode = String(province.properties.adcode);
-        return <option key={pCode} value={pCode}>{provinceDisplayName(pCode, province.properties.name, lang)}</option>;
-      })}</select></label>
+        return { value: pCode, label: provinceDisplayName(pCode, province.properties.name, lang) };
+      })]} onChange={setProvinceCode} /></label>
       <div className="city-picker-options">{cityOptions.map((feature) => {
         const code = String(feature.properties.adcode);
         return <label key={code}><input type="checkbox" checked={cities.some((city) => city.code === code)} onChange={() => toggleCity(feature)} />{feature.properties.name}</label>;
@@ -1148,10 +1149,15 @@ export default function DetailView(props: DetailViewProps) {
             <span className="record-search-label">{t('找一段回忆', 'Search')}</span>
             <input aria-label={t('搜索旅行', 'Search trips')} value={recordQuery} onChange={(event) => setRecordQuery(event.target.value)} placeholder={t('搜索旅行名称或城市…', 'Search trip title or city…')} />
           </label>
-          <select aria-label={t('旅行年份', 'Trip year')} value={recordYear} onChange={(event) => setRecordYear(event.target.value)}>
-            <option value="all">{t('全部年份', 'All Years')}</option>
-            {[...new Set(trips.map((trip) => trip.startDate.slice(0, 4)))].sort().reverse().map((year) => <option key={year}>{year}</option>)}
-          </select>
+          <ThemedSelect
+            title={t('旅行年份', 'Trip year')}
+            value={recordYear}
+            options={[
+              { value: 'all', label: t('全部年份', 'All Years') },
+              ...[...new Set(trips.map((trip) => trip.startDate.slice(0, 4)))].sort().reverse().map((year) => ({ value: year, label: year })),
+            ]}
+            onChange={setRecordYear}
+          />
         </div>
       </div>
     </>}
@@ -1210,9 +1216,9 @@ export default function DetailView(props: DetailViewProps) {
       <section className={`card upload-station ${selectedTrip ? '' : 'city-upload-station'}`}>
         <div className="card-heading"><h2>{t('记录城市或地点', 'Add City or Place Memory')}</h2><span>{t('不选地点会直接记到整个市', 'Leave place blank to save under the city')}</span></div>
         <div className="entry-form">
-          <label>{t('城市', 'City')}{selectedTrip ? <select value={uploadCityCode} onChange={(event) => { setUploadCityCode(event.target.value); setUploadPlaceId(''); }}>{selectedTrip.cities.map((item) => <option key={item.code} value={item.code}>{item.name}</option>)}</select>
+          <label>{t('城市', 'City')}{selectedTrip ? <ThemedSelect value={uploadCityCode} title={t('选择城市', 'Select City')} options={selectedTrip.cities.map((item) => ({ value: item.code, label: item.name }))} onChange={(val) => { setUploadCityCode(val); setUploadPlaceId(''); }} />
             : <input value={scopeCity?.name ?? ''} readOnly />}</label>
-          <label>{t('已有地点（可选）', 'Existing Place (optional)')}<select value={uploadPlaceId} onChange={(event) => setUploadPlaceId(event.target.value)}><option value="">{t(`整个${uploadCityName}（不选具体地点）`, `All of ${uploadCityName}`)}</option>{uploadPlaces.map((place) => <option key={place.id} value={place.id}>{place.name}</option>)}</select></label>
+          <label>{t('已有地点（可选）', 'Existing Place (optional)')}<ThemedSelect value={uploadPlaceId} title={t('已有地点', 'Existing Place')} options={[{ value: '', label: t(`整个${uploadCityName}（不选具体地点）`, `All of ${uploadCityName}`) }, ...uploadPlaces.map((place) => ({ value: place.id, label: place.name }))]} onChange={setUploadPlaceId} /></label>
           <label>{t('或新建地点', 'Or New Place')}<input value={newPlaceName} onChange={(event) => setNewPlaceName(event.target.value)} placeholder={t('例如：黄果树瀑布', 'e.g. Erhai Lake')} /></label>
           {!selectedTrip && <label>{t('地点记录日期', 'Visit Date')}<ThemedDatePicker value={placeVisitDate} onChange={setPlaceVisitDate} title={t('地点记录日期', 'Visit Date')} /></label>}
           <button className="secondary" onClick={() => void createPlace()} disabled={!newPlaceName.trim()}>{t('创建地点', 'Create Place')}</button>
@@ -1380,6 +1386,6 @@ export default function DetailView(props: DetailViewProps) {
         if (entry) void onSaveEntry({ ...entry, highlight: event.target.checked });
       }} />{t('设为高光时刻', 'Mark as Highlight')}</label>}
     </section></div>}
-    {selectedMedia && selectedPlace && <div className="lightbox-backdrop" role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget) setSelectedMediaIndex(null); }}><div className="lightbox" role="dialog" aria-modal="true" aria-label={t('照片详情', 'Photo details')} onTouchStart={(event) => { touchStartRef.current = event.touches[0]?.clientX ?? null; }} onTouchEnd={(event) => { if (touchStartRef.current === null) return; const delta = event.changedTouches[0].clientX - touchStartRef.current; if (Math.abs(delta) > 50) setSelectedMediaIndex(Math.max(0, Math.min(placeMedia.length - 1, (selectedMediaIndex ?? 0) + (delta < 0 ? 1 : -1)))); touchStartRef.current = null; }}><div className="lightbox-top"><span>{(selectedMediaIndex ?? 0) + 1} / {placeMedia.length}</span><button aria-label={t('关闭照片详情', 'Close photo details')} onClick={() => setSelectedMediaIndex(null)}>×</button></div><div className="lightbox-stage"><button aria-label={t('上一张', 'Previous')} onClick={() => setSelectedMediaIndex(Math.max(0, (selectedMediaIndex ?? 0) - 1))}>‹</button>{fullMediaUrl && (selectedMedia.kind === 'video' ? <video key={selectedMedia.id} src={fullMediaUrl} controls preload="metadata" /> : <LivePhotoStage item={selectedMedia} imageUrl={fullMediaUrl} liveVideoUrl={liveMediaUrl} />)}<button aria-label={t('下一张', 'Next')} onClick={() => setSelectedMediaIndex(Math.min(placeMedia.length - 1, (selectedMediaIndex ?? 0) + 1))}>›</button></div><div className="lightbox-caption"><h3>{selectedPlace.name}</h3><div className="lightbox-meta-row"><small>{selectedMedia.fileName}</small><span className="lightbox-lossless-badge">{isLivePhotoMedia(selectedMedia) ? t('实况原图无损', 'Lossless Live Photo') : isAnimatedImageMedia(selectedMedia) ? t('动态原图无损', 'Lossless GIF') : t('原图无损', 'Lossless Original')}{formatFileSize(selectedMedia.fileSize) ? ` · ${formatFileSize(selectedMedia.fileSize)}` : ''}</span></div><div className="entry-form"><label>{t('拍摄日期', 'Capture Date')}<ThemedDatePicker value={selectedMedia.capturedAt.slice(0, 10)} title={t('拍摄日期', 'Capture Date')} onChange={(val) => void changeMediaDate(selectedMedia, val)} /></label><label>{t('移动到地点', 'Move to Place')}<select value={selectedMedia.placeId} onChange={(event) => { const place = tripPlaces.find((item) => item.id === event.target.value); if (place) { void onUpdateMedia({ ...selectedMedia, placeId: place.id, cityCode: place.cityCode, placeName: place.name, entryId: null }); setSelectedMediaIndex(null); } }}>{tripPlaces.map((place) => <option key={place.id} value={place.id}>{place.name}</option>)}</select></label></div><div className="lightbox-actions-row"><button type="button" className="secondary" onClick={() => void downloadOriginalMedia(selectedMedia)}>{t('下载原图', 'Download Original')}</button><button className="text-button" onClick={() => { if (window.confirm(t('删除这份媒体文件？', 'Delete this media file?'))) { void onDeleteMedia(selectedMedia.id); setSelectedMediaIndex(null); } }}>{t('删除这张照片', 'Delete Photo')}</button></div></div></div></div>}
+    {selectedMedia && selectedPlace && <div className="lightbox-backdrop" role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget) setSelectedMediaIndex(null); }}><div className="lightbox" role="dialog" aria-modal="true" aria-label={t('照片详情', 'Photo details')} onTouchStart={(event) => { touchStartRef.current = event.touches[0]?.clientX ?? null; }} onTouchEnd={(event) => { if (touchStartRef.current === null) return; const delta = event.changedTouches[0].clientX - touchStartRef.current; if (Math.abs(delta) > 50) setSelectedMediaIndex(Math.max(0, Math.min(placeMedia.length - 1, (selectedMediaIndex ?? 0) + (delta < 0 ? 1 : -1)))); touchStartRef.current = null; }}><div className="lightbox-top"><span>{(selectedMediaIndex ?? 0) + 1} / {placeMedia.length}</span><button aria-label={t('关闭照片详情', 'Close photo details')} onClick={() => setSelectedMediaIndex(null)}>×</button></div><div className="lightbox-stage"><button aria-label={t('上一张', 'Previous')} onClick={() => setSelectedMediaIndex(Math.max(0, (selectedMediaIndex ?? 0) - 1))}>‹</button>{fullMediaUrl && (selectedMedia.kind === 'video' ? <video key={selectedMedia.id} src={fullMediaUrl} controls preload="metadata" /> : <LivePhotoStage item={selectedMedia} imageUrl={fullMediaUrl} liveVideoUrl={liveMediaUrl} />)}<button aria-label={t('下一张', 'Next')} onClick={() => setSelectedMediaIndex(Math.min(placeMedia.length - 1, (selectedMediaIndex ?? 0) + 1))}>›</button></div><div className="lightbox-caption"><h3>{selectedPlace.name}</h3><div className="lightbox-meta-row"><small>{selectedMedia.fileName}</small><span className="lightbox-lossless-badge">{isLivePhotoMedia(selectedMedia) ? t('实况原图无损', 'Lossless Live Photo') : isAnimatedImageMedia(selectedMedia) ? t('动态原图无损', 'Lossless GIF') : t('原图无损', 'Lossless Original')}{formatFileSize(selectedMedia.fileSize) ? ` · ${formatFileSize(selectedMedia.fileSize)}` : ''}</span></div><div className="entry-form"><label>{t('拍摄日期', 'Capture Date')}<ThemedDatePicker value={selectedMedia.capturedAt.slice(0, 10)} title={t('拍摄日期', 'Capture Date')} onChange={(val) => void changeMediaDate(selectedMedia, val)} /></label><label>{t('移动到地点', 'Move to Place')}<ThemedSelect value={selectedMedia.placeId} title={t('移动到地点', 'Move to Place')} options={tripPlaces.map((place) => ({ value: place.id, label: place.name }))} onChange={(val) => { const place = tripPlaces.find((item) => item.id === val); if (place) { void onUpdateMedia({ ...selectedMedia, placeId: place.id, cityCode: place.cityCode, placeName: place.name, entryId: null }); setSelectedMediaIndex(null); } }} /></label></div><div className="lightbox-actions-row"><button type="button" className="secondary" onClick={() => void downloadOriginalMedia(selectedMedia)}>{t('下载原图', 'Download Original')}</button><button className="text-button" onClick={() => { if (window.confirm(t('删除这份媒体文件？', 'Delete this media file?'))) { void onDeleteMedia(selectedMedia.id); setSelectedMediaIndex(null); } }}>{t('删除这张照片', 'Delete Photo')}</button></div></div></div></div>}
   </div>;
 }
