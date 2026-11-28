@@ -5554,4 +5554,100 @@
   }
 }
 
+/* 旅行事件内：低调可折叠的「本次票据与出行路线」入口条 + 票夹内自动路线图卡片 */
+.trip-ticket-strip {
+  margin: 12px 0 14px;
+  border-radius: 16px;
+  border: 1px solid var(--line, #e6d8cc);
+  background: color-mix(in srgb, var(--surface, #fff) 86%, var(--style-accent, #c57d3b) 3%);
+  overflow: hidden;
+  transition: border-color 0.2s ease, box-shadow 0.2s ease;
+}
+.trip-ticket-strip.is-open {
+  border-color: color-mix(in srgb, var(--style-accent, #c57d3b) 42%, var(--line, #e6d8cc));
+  box-shadow: 0 8px 24px rgba(32, 24, 18, 0.06);
+}
+.trip-ticket-strip-head {
+  width: 100%;
+  border: 0;
+  background: transparent;
+  padding: 12px 16px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  cursor: pointer;
+  text-align: left;
+  color: inherit;
+}
+.trip-ticket-strip-copy {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px 10px;
+  min-width: 0;
+}
+.trip-ticket-strip-pill {
+  font-size: 12.5px;
+  font-weight: 700;
+  color: var(--style-accent, #c57d3b);
+  padding: 3px 10px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--style-accent, #c57d3b) 11%, transparent);
+  white-space: nowrap;
+}
+.trip-ticket-strip-meta {
+  font-size: 12.5px;
+  color: var(--muted, #877971);
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.trip-ticket-strip-toggle {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--style-accent, #c57d3b);
+  white-space: nowrap;
+  flex: none;
+}
+.trip-ticket-strip-body {
+  padding: 0 14px 14px;
+  border-top: 1px dashed color-mix(in srgb, var(--line, #e6d8cc) 80%, transparent);
+}
+
+.ticket-inline-route-card {
+  margin-bottom: 14px;
+  padding: 12px 14px;
+  border-radius: 16px;
+  border: 1px solid var(--line, #e6d8cc);
+  background: color-mix(in srgb, var(--surface, #fff) 92%, transparent);
+}
+.ticket-inline-route-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+}
+.ticket-inline-route-title {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 7px;
+  font-size: 13.5px;
+}
+.ticket-inline-route-title .muted {
+  font-size: 12px;
+  margin: 0;
+}
+.ticket-inline-route-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+}
+.ticket-inline-route-body {
+  margin-top: 10px;
+}
+
+
 

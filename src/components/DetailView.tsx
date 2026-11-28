@@ -433,6 +433,8 @@ export default function DetailView(props: DetailViewProps) {
     onUpdateMark, onSaveCityMark, onOpenMap, onError, onNotice, webTourMode = false, onRequireClient } = props;
   const [showAll, setShowAll] = useState(false);
   const [ticketDrawerOpen, setTicketDrawerOpen] = useState(false);
+  const [tripTicketDrawerOpen, setTripTicketDrawerOpen] = useState(false);
+  const [ticketRev, setTicketRev] = useState(0);
   const [recordQuery, setRecordQuery] = useState('');
   const [recordYear, setRecordYear] = useState('all');
   const [cityProvinceFilter, setCityProvinceFilter] = useState('all');
@@ -444,6 +446,25 @@ export default function DetailView(props: DetailViewProps) {
   const [cityBrowserOpen, setCityBrowserOpen] = useState(false);
   // 从计划进入时直接打开关联旅行里的地点，普通手账入口仍停留在旅行列表。
   const [selectedTripId, setSelectedTripId] = useState<string | null>(() => places.find((place) => place.id === targetPlaceId)?.tripId ?? null);
+
+  useEffect(() => {
+    setTripTicketDrawerOpen(false);
+  }, [selectedTripId]);
+
+  useEffect(() => {
+    const bump = () => setTicketRev((v) => v + 1);
+    window.addEventListener('zhouyou-tickets-updated', bump);
+    window.addEventListener('storage', bump);
+    return () => {
+      window.removeEventListener('zhouyou-tickets-updated', bump);
+      window.removeEventListener('storage', bump);
+    };
+  }, []);
+
+  const allSavedTickets = useMemo(() => {
+    void ticketRev;
+    return loadTicketsFromStorage();
+  }, [ticketRev]);
   const [editingTrip, setEditingTrip] = useState<Journey | 'new' | null>(null);
   const [selectedPlaceId, setSelectedPlaceId] = useState<string | null>(targetPlaceId ?? null);
   const [uploadCityCode, setUploadCityCode] = useState('');
@@ -1071,7 +1092,7 @@ export default function DetailView(props: DetailViewProps) {
         setSelectedPlaceId(place?.id ?? null);
       }} />
       {(() => {
-        const savedTickets = loadTicketsFromStorage();
+        const savedTickets = allSavedTickets;
         const km = extractRouteSegments(savedTickets).reduce((sum, seg) => sum + seg.distanceKm, 0);
         return (
           <section className={`journal-ticket-pocket${ticketDrawerOpen ? ' is-open' : ''}`}>
@@ -1144,6 +1165,48 @@ export default function DetailView(props: DetailViewProps) {
           <p>{t('先记录地点、照片和评语。创建包含这座城市的旅行后，日期匹配的记录会自动归入。', 'Log places, photos, and notes first. Matching entries will auto-link once you create a trip for this city.')}</p>
           <CityGuideLinks cities={[scopeCity.name]} />
         </div>}
+      {selectedTrip && (() => {
+        const tripTickets = allSavedTickets.filter((item) => item.tripId === selectedTrip.id);
+        const tripSegments = extractRouteSegments(tripTickets);
+        const tripKm = tripSegments.reduce((sum, seg) => sum + seg.distanceKm, 0);
+        const routeChain = tripSegments.length > 0
+          ? [tripSegments[0].from.cityName, ...tripSegments.map((seg) => seg.to.cityName)].join(' → ')
+          : '';
+        return (
+          <section className={`trip-ticket-strip${tripTicketDrawerOpen ? ' is-open' : ''}`}>
+            <button
+              type="button"
+              className="trip-ticket-strip-head"
+              aria-expanded={tripTicketDrawerOpen}
+              onClick={() => setTripTicketDrawerOpen((prev) => !prev)}
+            >
+              <div className="trip-ticket-strip-copy">
+                <span className="trip-ticket-strip-pill">✦ {t('本次票据与路线图', 'Trip Tickets & Route')}</span>
+                <span className="trip-ticket-strip-meta">
+                  {tripTickets.length > 0
+                    ? `${tripTickets.length} 张票${tripKm > 0 ? ` · 约 ${tripKm} km` : ''}${routeChain ? ` · ${routeChain}` : ''}`
+                    : t('可选 · 添车票/机票自动生成本次路线图', 'Optional · Add tickets to auto-draw route map')}
+                </span>
+              </div>
+              <span className="trip-ticket-strip-toggle">
+                {tripTicketDrawerOpen ? t('收起 ↑', 'Collapse ↑') : t('展开 ↓', 'Expand ↓')}
+              </span>
+            </button>
+            {tripTicketDrawerOpen && (
+              <div className="trip-ticket-strip-body">
+                <TicketWalletView
+                  trips={trips}
+                  initialTripId={selectedTrip.id}
+                  lockedTripId={selectedTrip.id}
+                  compactMode
+                  onNotice={onNotice}
+                  onError={onError}
+                />
+              </div>
+            )}
+          </section>
+        );
+      })()}
       <section className={`card upload-station ${selectedTrip ? '' : 'city-upload-station'}`}>
         <div className="card-heading"><h2>{t('记录城市或地点', 'Add City or Place Memory')}</h2><span>{t('不选地点会直接记到整个市', 'Leave place blank to save under the city')}</span></div>
         <div className="entry-form">
@@ -1238,6 +1301,7 @@ export default function DetailView(props: DetailViewProps) {
       const cover = media.find((item) => item.tripId === trip.id && item.kind === 'photo');
       const tripMediaCount = media.filter((item) => item.tripId === trip.id && item.kind !== 'audio').length;
       const tripPlaceCount = places.filter((place) => place.tripId === trip.id).length;
+      const tripTicketCount = allSavedTickets.filter((item) => item.tripId === trip.id).length;
       return (
         <button className="journey-card" type="button" key={trip.id} onClick={() => { setSelectedTripId(trip.id); setSelectedPlaceId(null); window.scrollTo({ top: 0, behavior: 'smooth' }); }}>
           <span className="washi-tape tape-mini" aria-hidden="true" />
@@ -1248,7 +1312,7 @@ export default function DetailView(props: DetailViewProps) {
             <span className="eyebrow">{trip.startDate} — {trip.endDate}</span>
             <h2>{trip.title}</h2>
             <div className="journey-city-pills">{trip.cities.slice(0, 4).map((item) => <span key={item.code}>{item.name}</span>)}{trip.cities.length > 4 && <span>+{trip.cities.length - 4}</span>}</div>
-            <small>{trip.companions.length ? t(`与 ${trip.companions.join('、')} 同行 · `, `With ${trip.companions.join(', ')} · `) : ''}{t(`${tripPlaceCount} 个地点 · ${tripMediaCount} 张片段`, `${tripPlaceCount} places · ${tripMediaCount} items`)}</small>
+            <small>{trip.companions.length ? t(`与 ${trip.companions.join('、')} 同行 · `, `With ${trip.companions.join(', ')} · `) : ''}{t(`${tripPlaceCount} 个地点 · ${tripMediaCount} 张片段`, `${tripPlaceCount} places · ${tripMediaCount} items`)}{tripTicketCount > 0 ? t(` · ${tripTicketCount} 张票`, ` · ${tripTicketCount} tickets`) : ''}</small>
           </div>
           <strong>{t('翻开手账 →', 'Open Journal →')}</strong>
         </button>

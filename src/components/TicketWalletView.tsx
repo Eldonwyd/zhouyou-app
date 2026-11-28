@@ -20,6 +20,7 @@ import { useI18n } from '../i18n';
 interface TicketWalletViewProps {
   trips: Journey[];
   initialTripId?: string | null;
+  lockedTripId?: string | null;
   compactMode?: boolean;
   readOnlyGallery?: boolean;
   onNotice: (message: string) => void;
@@ -503,25 +504,37 @@ const KIND_ICON_MAP: Record<TicketKind, 'train' | 'flight' | 'toll' | 'bus' | 'f
   ticket: 'stub',
 };
 
-export default function TicketWalletView({ trips, initialTripId = null, compactMode = false, onNotice, onError }: TicketWalletViewProps) {
+export default function TicketWalletView({ trips, initialTripId = null, lockedTripId = null, compactMode = false, onNotice, onError }: TicketWalletViewProps) {
   const { t } = useI18n();
+  const effectiveTripId = lockedTripId ?? initialTripId;
   const [tickets, setTickets] = useState<TravelTicket[]>(() => loadTicketsFromStorage());
-  const [selectedGroup, setSelectedGroup] = useState<string>(() => (initialTripId ? `trip:${initialTripId}` : 'all'));
+  const [selectedGroup, setSelectedGroup] = useState<string>(() => (effectiveTripId ? `trip:${effectiveTripId}` : 'all'));
   const [subView, setSubView] = useState<'wallet' | 'route'>('wallet');
+  const [inlineRouteOpen, setInlineRouteOpen] = useState(true);
   const [editorOpen, setEditorOpen] = useState(false);
   const [editingId, setEditingId] = useState<string | null>(null);
-  const [draft, setDraft] = useState<Omit<TravelTicket, 'id' | 'createdAt'>>(() => emptyDraft(trips, initialTripId));
+  const [draft, setDraft] = useState<Omit<TravelTicket, 'id' | 'createdAt'>>(() => emptyDraft(trips, effectiveTripId));
   const [priceText, setPriceText] = useState('');
   const [exporting, setExporting] = useState(false);
   const [preview, setPreview] = useState<ExportPreview | null>(null);
 
   useEffect(() => {
-    if (initialTripId) {
-      setSelectedGroup(`trip:${initialTripId}`);
+    if (effectiveTripId) {
+      setSelectedGroup(`trip:${effectiveTripId}`);
     } else {
       setSelectedGroup('all');
     }
-  }, [initialTripId]);
+  }, [effectiveTripId]);
+
+  useEffect(() => {
+    const sync = () => setTickets(loadTicketsFromStorage());
+    window.addEventListener('zhouyou-tickets-updated', sync);
+    window.addEventListener('storage', sync);
+    return () => {
+      window.removeEventListener('zhouyou-tickets-updated', sync);
+      window.removeEventListener('storage', sync);
+    };
+  }, []);
 
   const persistTickets = (next: TravelTicket[]) => {
     const sorted = [...next].sort((a, b) => `${a.date} ${a.time}`.localeCompare(`${b.date} ${b.time}`));
@@ -628,7 +641,21 @@ export default function TicketWalletView({ trips, initialTripId = null, compactM
       : [...tickets, record];
     persistTickets(next);
     setEditorOpen(false);
-    onNotice(editingId ? t('票据已更新', 'Ticket updated') : t('已收入出行票夹，并同步至成就珍藏墙', 'Saved to Ticket Wallet & Achievements'));
+    const groupAfter = selectedGroup.startsWith('trip:')
+      ? next.filter((item) => item.tripId === selectedGroup.slice(5))
+      : selectedGroup.startsWith('label:')
+        ? next.filter((item) => !item.tripId && item.tripLabel.trim() === selectedGroup.slice(6))
+        : next;
+    const nextSegments = extractRouteSegments(groupAfter);
+    if (nextSegments.length > 0) {
+      setInlineRouteOpen(true);
+      const nextKm = nextSegments.reduce((sum, seg) => sum + seg.distanceKm, 0);
+      onNotice(editingId
+        ? t(`票据已更新，路线图已同步（约 ${nextKm} km）`, `Ticket updated & route synced (~${nextKm} km)`)
+        : t(`已收入票夹，已自动生成出行路线图（约 ${nextKm} km）`, `Saved & route map auto-updated (~${nextKm} km)`));
+    } else {
+      onNotice(editingId ? t('票据已更新', 'Ticket updated') : t('已收入出行票夹，并同步至成就珍藏墙', 'Saved to Ticket Wallet & Achievements'));
+    }
   }
 
   function handleDeleteTicket(id: string) {
@@ -736,14 +763,16 @@ export default function TicketWalletView({ trips, initialTripId = null, compactM
         </div>
 
         <div className="ticket-wallet-toolbar">
-          <div className="ticket-group-picker">
-            <ThemedSelect
-              value={selectedGroup}
-              title={t('按出行筛选票据', 'Filter by Trip')}
-              options={groupOptions}
-              onChange={setSelectedGroup}
-            />
-          </div>
+          {!lockedTripId && (
+            <div className="ticket-group-picker">
+              <ThemedSelect
+                value={selectedGroup}
+                title={t('按出行筛选票据', 'Filter by Trip')}
+                options={groupOptions}
+                onChange={setSelectedGroup}
+              />
+            </div>
+          )}
           <div className="ticket-view-tabs is-full" role="tablist">
             <button
               type="button"
@@ -822,26 +851,28 @@ export default function TicketWalletView({ trips, initialTripId = null, compactM
           </div>
 
           <div className="entry-form ticket-editor-grid">
-            <label>
-              {t('归属旅行（可选）', 'Linked Trip (optional)')}
-              <ThemedSelect
-                value={draft.tripId ?? ''}
-                title={t('选择归属旅行', 'Select Trip')}
-                options={[
-                  { value: '', label: t('不关联已有旅行（自定义出行名）', 'Custom trip name') },
-                  ...trips.map((trip) => ({ value: trip.id, label: `${trip.title} · ${trip.startDate}` })),
-                ]}
-                onChange={(val) => {
-                  const found = trips.find((item) => item.id === val);
-                  setDraft((prev) => ({
-                    ...prev,
-                    tripId: val || null,
-                    tripLabel: found ? found.title : prev.tripLabel,
-                  }));
-                }}
-              />
-            </label>
-            {!draft.tripId && (
+            {!lockedTripId && (
+              <label>
+                {t('归属旅行（可选）', 'Linked Trip (optional)')}
+                <ThemedSelect
+                  value={draft.tripId ?? ''}
+                  title={t('选择归属旅行', 'Select Trip')}
+                  options={[
+                    { value: '', label: t('不关联已有旅行（自定义出行名）', 'Custom trip name') },
+                    ...trips.map((trip) => ({ value: trip.id, label: `${trip.title} · ${trip.startDate}` })),
+                  ]}
+                  onChange={(val) => {
+                    const found = trips.find((item) => item.id === val);
+                    setDraft((prev) => ({
+                      ...prev,
+                      tripId: val || null,
+                      tripLabel: found ? found.title : prev.tripLabel,
+                    }));
+                  }}
+                />
+              </label>
+            )}
+            {!lockedTripId && !draft.tripId && (
               <label>
                 {t('出行分组名（用于生成同次出行路线图）', 'Trip Group Name')}
                 <input
@@ -936,7 +967,7 @@ export default function TicketWalletView({ trips, initialTripId = null, compactM
         </div>
       )}
 
-      {/* 视图 1：直接实时预览高清拟物票据 */}
+      {/* 视图 1：直接实时预览高清拟物票据 + 自动生成的出行路线图 */}
       {subView === 'wallet' && (
         visibleTickets.length === 0 ? (
           <div className="card ticket-empty-state">
@@ -961,26 +992,64 @@ export default function TicketWalletView({ trips, initialTripId = null, compactM
             </div>
           </div>
         ) : (
-          <div className="live-skeuo-grid">
-            {visibleTickets.map((ticket) => (
-              <article key={ticket.id} className="live-skeuo-item">
-                <LiveSkeuoTicketImage ticket={ticket} onClick={() => void handleExportSingle(ticket)} />
-                <div className="live-skeuo-item-bar">
-                  <span className="live-skeuo-item-tag">
-                    <TicketSvgIcon name={KIND_ICON_MAP[ticket.kind]} size={13} />
-                    <span>{ticket.tripLabel || TICKET_KIND_META[ticket.kind].label}</span>
-                  </span>
-                  <div className="skeuo-actions">
-                    <button type="button" className="secondary ticket-icon-btn" disabled={exporting} onClick={() => void handleExportSingle(ticket)}>
-                      <TicketSvgIcon name="download" size={13} /><span>保存原图</span>
+          <>
+            {routeSegments.length > 0 && (
+              <div className="ticket-inline-route-card">
+                <div className="ticket-inline-route-head">
+                  <div className="ticket-inline-route-title">
+                    <TicketSvgIcon name="route" size={15} />
+                    <strong>{t('本次出行路线图', 'Trip Route Map')}</strong>
+                    <span className="muted">
+                      {t(`已自动串联 ${routeSegments.length} 程 · 约 ${totalKm} km`, `${routeSegments.length} legs · ~${totalKm} km`)}
+                    </span>
+                  </div>
+                  <div className="ticket-inline-route-actions">
+                    <button
+                      type="button"
+                      className="text-button"
+                      disabled={exporting}
+                      onClick={() => void handleExportRouteMap()}
+                    >
+                      {t('保存海报', 'Poster')}
                     </button>
-                    <button type="button" className="text-button" onClick={() => openEditEditor(ticket)}>编辑</button>
-                    <button type="button" className="text-button" onClick={() => handleDeleteTicket(ticket.id)}>删除</button>
+                    <button
+                      type="button"
+                      className="text-button"
+                      aria-expanded={inlineRouteOpen}
+                      onClick={() => setInlineRouteOpen((prev) => !prev)}
+                    >
+                      {inlineRouteOpen ? t('收起路线图 ↑', 'Hide Map ↑') : t('展开路线图 ↓', 'Show Map ↓')}
+                    </button>
                   </div>
                 </div>
-              </article>
-            ))}
-          </div>
+                {inlineRouteOpen && (
+                  <div className="ticket-inline-route-body">
+                    <TicketRouteSvgPreview tickets={visibleTickets} onAddTicket={() => openNewEditor('train')} />
+                  </div>
+                )}
+              </div>
+            )}
+            <div className="live-skeuo-grid">
+              {visibleTickets.map((ticket) => (
+                <article key={ticket.id} className="live-skeuo-item">
+                  <LiveSkeuoTicketImage ticket={ticket} onClick={() => void handleExportSingle(ticket)} />
+                  <div className="live-skeuo-item-bar">
+                    <span className="live-skeuo-item-tag">
+                      <TicketSvgIcon name={KIND_ICON_MAP[ticket.kind]} size={13} />
+                      <span>{ticket.tripLabel || TICKET_KIND_META[ticket.kind].label}</span>
+                    </span>
+                    <div className="skeuo-actions">
+                      <button type="button" className="secondary ticket-icon-btn" disabled={exporting} onClick={() => void handleExportSingle(ticket)}>
+                        <TicketSvgIcon name="download" size={13} /><span>保存原图</span>
+                      </button>
+                      <button type="button" className="text-button" onClick={() => openEditEditor(ticket)}>编辑</button>
+                      <button type="button" className="text-button" onClick={() => handleDeleteTicket(ticket.id)}>删除</button>
+                    </div>
+                  </div>
+                </article>
+              ))}
+            </div>
+          </>
         )
       )}
 
