@@ -1187,7 +1187,7 @@ export default function DetailView(props: DetailViewProps) {
               onClick={() => setTripTicketDrawerOpen((prev) => !prev)}
             >
               <div className="trip-ticket-strip-copy">
-                <span className="trip-ticket-strip-pill">✦ {t('本次票据与路线图', 'Trip Tickets & Route')}</span>
+                <span className="trip-ticket-strip-pill">✦ {t('本次路线图（含票据）', 'Trip Route Map & Tickets')}</span>
                 <span className="trip-ticket-strip-meta">
                   {tripTickets.length > 0
                     ? `${tripTickets.length} 张票${tripKm > 0 ? ` · 约 ${tripKm} km` : ''}${routeChain ? ` · ${routeChain}` : ''}`
