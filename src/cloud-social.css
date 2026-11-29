@@ -5860,6 +5860,152 @@
   flex-shrink: 0;
 }
 
+/* 地图城市索引：一键标记想去星标 */
+.city-list-row {
+  display: flex;
+  align-items: stretch;
+  gap: 6px;
+}
+.city-list-row > button:first-child {
+  flex: 1;
+  min-width: 0;
+}
+.city-wish-btn {
+  width: 36px;
+  flex-shrink: 0;
+  border-radius: 12px;
+  border: 1px solid var(--border, #e5d8c8);
+  background: var(--surface, #fffdf9);
+  color: var(--muted, #9a8d85);
+  font-size: 15px;
+  line-height: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  transition: color 0.15s ease, border-color 0.15s ease, background 0.15s ease;
+}
+.city-wish-btn:hover {
+  border-color: #eab308;
+  color: #ca8a04;
+}
+.city-wish-btn.is-active {
+  background: rgba(244, 197, 66, 0.16);
+  border-color: rgba(234, 179, 8, 0.6);
+  color: #ca8a04;
+}
+
+/* 好友足迹对比弹窗：好友最近点亮 + 约 TA 规划 CTA */
+.compare-recent-card {
+  margin-top: 14px;
+  padding: 12px 14px;
+  border-radius: 16px;
+  border: 1px solid var(--border, #ebddd0);
+  background: var(--surface, #fffdf9);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.compare-recent-title {
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--ink, #24211e);
+}
+.compare-recent-list {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+.compare-recent-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 13px;
+  color: var(--ink, #3c342e);
+}
+.compare-recent-time {
+  flex-shrink: 0;
+  font-size: 11.5px;
+  font-weight: 600;
+  color: #24785e;
+  background: rgba(43, 138, 110, 0.12);
+  padding: 2px 9px;
+  border-radius: 999px;
+}
+.compare-plan-cta {
+  margin-top: 14px;
+  padding: 12px 14px;
+  border-radius: 16px;
+  border: 1.5px solid color-mix(in srgb, var(--style-accent, #dc563c) 38%, var(--border, #ebddd0));
+  background: color-mix(in srgb, var(--surface, #fff) 96%, #fff5f0);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+.compare-plan-cta-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+  flex: 1;
+}
+.compare-plan-cta-copy strong {
+  font-size: 13.5px;
+  color: var(--ink, #24211e);
+}
+.compare-plan-cta-copy small {
+  font-size: 12px;
+  color: var(--muted, #7a6f68);
+}
+.compare-plan-cta-btn {
+  padding: 8px 16px !important;
+  font-size: 13px !important;
+  border-radius: 999px !important;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+@media (min-width: 720px) {
+  .footprint-compare-dialog {
+    width: min(700px, 92vw);
+    padding: 22px 26px;
+  }
+  .footprint-compare-dialog .compare-map-canvas {
+    height: 310px;
+  }
+}
+@media (max-width: 600px) {
+  .footprint-compare-dialog {
+    width: 96vw;
+    padding: 16px 14px;
+    max-height: 90vh;
+  }
+  .footprint-compare-dialog .compare-stats-grid {
+    gap: 8px;
+  }
+  .footprint-compare-dialog .compare-recent-card,
+  .footprint-compare-dialog .compare-plan-cta {
+    margin-top: 10px;
+    padding: 10px 12px;
+  }
+  .compare-plan-cta {
+    flex-wrap: nowrap;
+    gap: 10px;
+  }
+  .compare-plan-cta-copy strong {
+    font-size: 13px;
+  }
+  .compare-plan-cta-copy small {
+    font-size: 11.5px;
+  }
+  .compare-plan-cta-btn {
+    padding: 7px 13px !important;
+    font-size: 12.5px !important;
+  }
+}
+
 
 
 

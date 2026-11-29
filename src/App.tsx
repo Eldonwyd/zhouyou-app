@@ -1052,14 +1052,15 @@ export default function App() {
     for (const trip of snapshot.trips) for (const city of trip.cities) {
       const code = String(city.code);
       const old = byCode.get(code);
+      const visited = Boolean(old?.visited || trip.status !== 'planned');
       byCode.set(code, {
         id: code, name: city.name, provinceCode: city.provinceCode ? String(city.provinceCode) : provinceCodeForCity(code),
-        visited: Boolean(old?.visited || trip.status !== 'planned'),
-        planned: false,
+        visited,
+        planned: visited ? false : Boolean(old?.planned || trip.status === 'planned'),
         updatedAt: old?.updatedAt ?? trip.createdAt,
       });
     }
-    return [...byCode.values()].map((mark) => ({ ...mark, planned: false }));
+    return [...byCode.values()].map((mark) => ({ ...mark, planned: mark.visited ? false : Boolean(mark.planned) }));
   }, [snapshot.marks, snapshot.trips]);
   const selectedCity = effectiveMarks.find((mark) => mark.id === selectedCityCode) ?? null;
 
@@ -1137,7 +1138,7 @@ export default function App() {
     const name = feature.properties.name;
     const provinceCode = String(province.properties.adcode) || provinceCodeForCity(code);
     const existing = effectiveMarks.find((mark) => mark.id === code);
-    if (existing?.visited) {
+    if (existing?.visited || existing?.planned) {
       setActionCity({ code, name, provinceCode });
       return;
     }
@@ -1159,9 +1160,63 @@ export default function App() {
     }).catch(() => { /* saveMark reports the storage error. */ });
   }, [effectiveMarks, saveMark, showNotice]);
 
+  const togglePlannedCity = useCallback((feature: AdministrativeFeature, province: AdministrativeFeature) => {
+    const code = String(feature.properties.adcode);
+    const name = feature.properties.name;
+    const provinceCode = String(province.properties.adcode) || provinceCodeForCity(code);
+    const existing = effectiveMarks.find((mark) => mark.id === code);
+    if (existing?.visited) return;
+    const nextPlanned = !existing?.planned;
+    const mark: CityMark = {
+      id: code, name, provinceCode,
+      visited: false, planned: nextPlanned, updatedAt: new Date().toISOString(),
+    };
+    void saveMark(mark).then(() => {
+      showNotice(nextPlanned
+        ? t(`已将「${name}」加入想去清单 ⭐`, `${name} added to wishlist ⭐`)
+        : t(`已取消「${name}」的想去标记。`, `Removed ${name} from wishlist.`));
+    }).catch(() => {});
+  }, [effectiveMarks, saveMark, showNotice, t]);
+
+  const actionCityMark = useMemo(
+    () => (actionCity ? effectiveMarks.find((mark) => mark.id === actionCity.code) ?? null : null),
+    [actionCity, effectiveMarks],
+  );
+
   const actionCityLockedByTrip = useMemo(() => (
     actionCity ? snapshot.trips.some((trip) => trip.status !== 'planned' && trip.cities.some((item) => item.code === actionCity.code)) : false
   ), [actionCity, snapshot.trips]);
+
+  async function visitActionCity(): Promise<void> {
+    if (!actionCity) return;
+    const mark: CityMark = {
+      id: actionCity.code, name: actionCity.name,
+      provinceCode: actionCity.provinceCode || provinceCodeForCity(actionCity.code),
+      visited: true, planned: false, updatedAt: new Date().toISOString(),
+    };
+    try {
+      await saveMark(mark);
+      setSelectedCityCode(mark.id);
+      setActionCity(null);
+      showNotice(t(`${mark.name}已点亮为已去过。`, `${mark.name} marked as visited.`));
+    } catch {}
+  }
+
+  async function markActionCityPlanned(planned: boolean): Promise<void> {
+    if (!actionCity || actionCityLockedByTrip) return;
+    const mark: CityMark = {
+      id: actionCity.code, name: actionCity.name,
+      provinceCode: actionCity.provinceCode || provinceCodeForCity(actionCity.code),
+      visited: false, planned, updatedAt: new Date().toISOString(),
+    };
+    try {
+      await saveMark(mark);
+      setActionCity(null);
+      showNotice(planned
+        ? t(`已将「${mark.name}」设为想去 ⭐`, `${mark.name} marked as want to visit ⭐`)
+        : t(`已取消「${mark.name}」的想去标记。`, `Removed ${mark.name} from wishlist.`));
+    } catch {}
+  }
 
   function openActionCityJournal(): void {
     if (!actionCity) return;
@@ -1431,7 +1486,7 @@ export default function App() {
         </div>}
         {/* 保持足迹地图挂载，从其他页面切回地图时秒开无重载。 */}
         <div className="map-page-host" hidden={page !== 'map'}>
-          <MapView visible={page === 'map'} marks={effectiveMarks} aiPlans={snapshot.aiPlans} places={snapshot.places} entries={snapshot.entries} activeProvinceCode={activeProvinceCode} setActiveProvinceCode={setActiveProvinceCode} onSelectCity={selectCity} onError={showError} onRecommendProvince={recommendProvince} onOpenScenicProvince={openScenicAtlasForProvince} />
+          <MapView visible={page === 'map'} marks={effectiveMarks} aiPlans={snapshot.aiPlans} places={snapshot.places} entries={snapshot.entries} activeProvinceCode={activeProvinceCode} setActiveProvinceCode={setActiveProvinceCode} onSelectCity={selectCity} onTogglePlannedCity={togglePlannedCity} onError={showError} onRecommendProvince={recommendProvince} onOpenScenicProvince={openScenicAtlasForProvince} />
         </div>
         <Suspense fallback={<div className="empty-state">{t('正在打开页面…', 'Opening page…')}</div>}>
           {page === 'companions' && (
@@ -1442,6 +1497,12 @@ export default function App() {
               onOpenAuth={(m) => openAuthModal(m)}
               onOpenPlan={(planId) => {
                 setTargetPlanId(planId);
+                openPage('plan');
+              }}
+              onPlanTogether={(destinationsText) => {
+                if (destinationsText.trim()) {
+                  setPlannerProvince({ name: destinationsText.trim(), token: Date.now() });
+                }
                 openPage('plan');
               }}
               onOpenShareCode={(code) => setPendingShareCode(code)}
@@ -1517,23 +1578,41 @@ export default function App() {
     {actionCity && (
       <div className="dialog-backdrop" role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget) setActionCity(null); }}>
         <div className="dialog city-action-dialog" role="dialog" aria-modal="true" aria-labelledby="city-dialog-title">
-          <span className="city-dialog-pill">{t('已点亮足迹', 'Visited City')}</span>
+          <span className="city-dialog-pill">
+            {actionCityMark?.visited ? t('已点亮足迹', 'Visited City') : t('⭐ 想去的城市', '⭐ Wishlist City')}
+          </span>
           <h2 id="city-dialog-title">{actionCity.name}</h2>
           <p>
-            {actionCityLockedByTrip
-              ? t('这座城市已关联到已保存的旅行，可进入旅行手账查看或编辑。', 'This city is linked to a saved trip. Open Travel Journal to view or edit it.')
-              : t('这座城市已点亮，可进入旅行手账记录回忆，或取消点亮状态。', 'This city is marked as visited. Open Travel Journal to add memories, or unmark it.')}
+            {actionCityMark?.visited
+              ? (actionCityLockedByTrip
+                ? t('这座城市已关联到已保存的旅行，可进入旅行手账查看或编辑。', 'This city is linked to a saved trip. Open Travel Journal to view or edit it.')
+                : t('这座城市已点亮，可进入旅行手账记录回忆、改为想去，或取消点亮状态。', 'This city is marked as visited. Open Travel Journal, move to wishlist, or unmark it.'))
+              : t('这座城市已加入你的想去清单，好友对比足迹时会自动匹配共同想去的目的地。', 'This city is in your wishlist and will auto-match with friends in Footprint Compare.')}
           </p>
           <div className="dialog-actions">
-            <button className="primary" onClick={openActionCityJournal}>{t('进入旅行手账', 'Open Journal')}</button>
-            <button
-              className="secondary"
-              disabled={actionCityLockedByTrip}
-              title={actionCityLockedByTrip ? t('该城市已包含在已保存的旅行中，请在旅行手账中调整', 'Included in a saved trip. Adjust it in Travel Journal.') : undefined}
-              onClick={() => void unvisitActionCity()}
-            >
-              {t('取消点亮', 'Unmark')}
-            </button>
+            {actionCityMark?.visited ? (
+              <>
+                <button className="primary" onClick={openActionCityJournal}>{t('进入旅行手账', 'Open Journal')}</button>
+                {!actionCityLockedByTrip && (
+                  <button className="secondary" onClick={() => void markActionCityPlanned(true)}>
+                    {t('⭐ 改为想去', '⭐ Move to Wishlist')}
+                  </button>
+                )}
+                <button
+                  className="secondary"
+                  disabled={actionCityLockedByTrip}
+                  title={actionCityLockedByTrip ? t('该城市已包含在已保存的旅行中，请在旅行手账中调整', 'Included in a saved trip. Adjust it in Travel Journal.') : undefined}
+                  onClick={() => void unvisitActionCity()}
+                >
+                  {t('取消点亮', 'Unmark')}
+                </button>
+              </>
+            ) : (
+              <>
+                <button className="primary" onClick={() => void visitActionCity()}>{t('点亮为已去过', 'Mark as Visited')}</button>
+                <button className="secondary" onClick={() => void markActionCityPlanned(false)}>{t('取消想去', 'Remove Wishlist')}</button>
+              </>
+            )}
             <button className="text-button" onClick={() => setActionCity(null)}>{t('取消', 'Cancel')}</button>
           </div>
         </div>

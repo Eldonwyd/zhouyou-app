@@ -37,6 +37,7 @@ interface MapViewProps {
   activeProvinceCode: string | null;
   setActiveProvinceCode: (code: string | null) => void;
   onSelectCity: (feature: AdministrativeFeature, province: AdministrativeFeature) => void;
+  onTogglePlannedCity?: (feature: AdministrativeFeature, province: AdministrativeFeature) => void;
   onError: (message: string) => void;
   onRecommendProvince: (name: string) => void;
   onOpenScenicProvince?: (provinceCode: string) => void;
@@ -178,6 +179,7 @@ export default function MapView({
   activeProvinceCode,
   setActiveProvinceCode,
   onSelectCity,
+  onTogglePlannedCity,
   onError,
   onRecommendProvince,
   onOpenScenicProvince,
@@ -883,22 +885,39 @@ export default function MapView({
             </div>
             <div className="city-list">{cities.map((feature) => {
               const code = String(feature.properties.adcode);
-              const status = statusForCity(marks.find((mark) => mark.id === code));
+              const mark = marks.find((item) => item.id === code);
+              const status = statusForCity(mark);
               const isVisited = status === 'visited';
-              return <button
-                key={code}
-                type="button"
-                title={feature.properties.name}
-                className={isVisited ? 'is-visited' : undefined}
-                style={isVisited ? { '--city-color': activeProvinceColor } as CSSProperties : undefined}
-                onClick={() => onSelectCity(feature, activeProvince)}
-                onMouseEnter={() => highlightRegion(feature.properties.name)}
-                onMouseLeave={() => highlightRegion(null)}
-              >
-                <span className="city-swatch" style={{ background: fillForStatus(status, activeProvinceCode!, 'var(--map-area)') }} />
-                <span className="city-name">{feature.properties.name}</span>
-                <span className="city-arrow">{isVisited ? '✓' : '›'}</span>
-              </button>;
+              const isPlanned = Boolean(!isVisited && mark?.planned);
+              return <div key={code} className={`city-list-row${isVisited ? ' is-visited' : ''}${isPlanned ? ' is-planned' : ''}`}>
+                <button
+                  type="button"
+                  title={isPlanned ? `${feature.properties.name}（想去）` : feature.properties.name}
+                  className={isVisited ? 'is-visited' : isPlanned ? 'is-planned' : undefined}
+                  style={isVisited ? { '--city-color': activeProvinceColor } as CSSProperties : undefined}
+                  onClick={() => onSelectCity(feature, activeProvince)}
+                  onMouseEnter={() => highlightRegion(feature.properties.name)}
+                  onMouseLeave={() => highlightRegion(null)}
+                >
+                  <span className="city-swatch" style={{ background: isPlanned ? '#f4c542' : fillForStatus(status, activeProvinceCode!, 'var(--map-area)') }} />
+                  <span className="city-name">{feature.properties.name}</span>
+                  <span className="city-arrow">{isVisited ? '✓' : isPlanned ? '想去' : '›'}</span>
+                </button>
+                {!isVisited && onTogglePlannedCity && (
+                  <button
+                    type="button"
+                    className={`city-wish-btn${isPlanned ? ' is-active' : ''}`}
+                    title={isPlanned ? t('已标记想去，点击取消', 'Remove from wishlist') : t('标记为想去城市', 'Mark as want to visit')}
+                    aria-label={isPlanned ? t(`取消想去 ${feature.properties.name}`, `Unmark ${feature.properties.name}`) : t(`标记想去 ${feature.properties.name}`, `Mark ${feature.properties.name} as want to visit`)}
+                    onClick={(event) => {
+                      event.stopPropagation();
+                      onTogglePlannedCity(feature, activeProvince);
+                    }}
+                  >
+                    {isPlanned ? '★' : '☆'}
+                  </button>
+                )}
+              </div>;
             })}</div>
             <div className="map-side-foot">
               <span>

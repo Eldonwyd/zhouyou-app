@@ -9,9 +9,22 @@ interface FriendFootprintModalProps {
   targetUserId: string | null;
   myMarks: CityMark[];
   onClose: () => void;
+  onPlanTogether?: (destinationsText: string) => void;
 }
 
-export default function FriendFootprintModal({ targetUserId, myMarks, onClose }: FriendFootprintModalProps) {
+function formatRecentTime(iso?: string): string {
+  if (!iso) return '最近';
+  const ts = Date.parse(iso);
+  if (!Number.isFinite(ts)) return '最近';
+  const diffDays = Math.floor((Date.now() - ts) / 86400000);
+  if (diffDays <= 0) return '今天';
+  if (diffDays === 1) return '昨天';
+  if (diffDays < 30) return `${diffDays} 天前`;
+  const d = new Date(ts);
+  return `${d.getMonth() + 1}-${String(d.getDate()).padStart(2, '0')}`;
+}
+
+export default function FriendFootprintModal({ targetUserId, myMarks, onClose, onPlanTogether }: FriendFootprintModalProps) {
   const [data, setData] = useState<FriendFootprintCompare | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
@@ -186,6 +199,62 @@ export default function FriendFootprintModal({ targetUserId, myMarks, onClose }:
                 </div>
               )}
             </div>
+
+            {(() => {
+              const recentPeerLit = data.peerMarks
+                .filter((m) => m.visited)
+                .slice()
+                .sort((a, b) => (b.updatedAt || '').localeCompare(a.updatedAt || ''))
+                .slice(0, 3);
+              if (recentPeerLit.length === 0) return null;
+              return (
+                <div className="compare-recent-card">
+                  <div className="compare-recent-title">✨ 好友最近点亮</div>
+                  <div className="compare-recent-list">
+                    {recentPeerLit.map((mark) => (
+                      <div key={mark.id} className="compare-recent-row">
+                        <span>{data.peer.nickname} 点亮了 <strong>{mark.name}</strong></span>
+                        <span className="compare-recent-time">{formatRecentTime(mark.updatedAt)}</span>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              );
+            })()}
+
+            {onPlanTogether && (
+              <div className="compare-plan-cta">
+                <div className="compare-plan-cta-copy">
+                  {data.stats.sharedPlannedCities.length > 0 ? (
+                    <>
+                      <strong>
+                        两人都想去：{data.stats.sharedPlannedCities.slice(0, 4).map((c) => c.name.replace(/市$/, '')).join(' · ')}
+                      </strong>
+                      <small>下次一起出发，直接挑一座城排顺路行程</small>
+                    </>
+                  ) : (
+                    <>
+                      <strong>和 {data.peer.nickname} 约一场下一站旅行</strong>
+                      <small>在地图城市索引点 ☆ 标记想去，就能自动匹配共同目的地</small>
+                    </>
+                  )}
+                </div>
+                <button
+                  type="button"
+                  className="primary compare-plan-cta-btn"
+                  onClick={() => {
+                    const dest = data.stats.sharedPlannedCities
+                      .slice(0, 3)
+                      .map((c) => c.name.replace(/市$/, ''))
+                      .join('、');
+                    onClose();
+                    onPlanTogether(dest);
+                  }}
+                >
+                  约 TA 规划 →
+                </button>
+              </div>
+            )}
           </>
         )}
       </div>

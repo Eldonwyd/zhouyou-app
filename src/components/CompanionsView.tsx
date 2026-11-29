@@ -29,6 +29,7 @@ interface CompanionsViewProps {
   aiPlans: AiTravelPlan[];
   onOpenAuth: (mode: 'login' | 'register') => void;
   onOpenPlan: (planId: string) => void;
+  onPlanTogether?: (destinationsText: string) => void;
   onOpenShareCode: (code: string) => void;
   onSaveShareToMyPlans?: (code: string) => Promise<void>;
   onUnreadChange: (count: number) => void;
@@ -116,6 +117,7 @@ export default function CompanionsView({
   aiPlans,
   onOpenAuth,
   onOpenPlan,
+  onPlanTogether,
   onOpenShareCode,
   onSaveShareToMyPlans,
   onUnreadChange,
@@ -2036,6 +2038,7 @@ export default function CompanionsView({
         targetUserId={compareUserId}
         myMarks={myMarks}
         onClose={() => setCompareUserId(null)}
+        onPlanTogether={onPlanTogether}
       />
     </section>
   );
