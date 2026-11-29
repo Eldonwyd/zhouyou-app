@@ -468,11 +468,109 @@
 .planner-map-places p { margin: 6px 0; }
 .planner-map-places small, .planner-map-places a { display: block; margin-top: 8px; }
 .planner-map-expanded { position: fixed; inset: 12px; z-index: 1600; overflow: auto; margin: 0; background:var(--bg-fffdf7); box-shadow:0 0 0 20px var(--sh-173e3555); }
-.planner-map-expanded .planner-map-canvas { height: 60vh; }
+.planner-map-expanded .planner-map-canvas { height: 46vh; min-height: 290px; }
+.planner-map-canvas-wrap { position: relative; }
+.planner-map-route-badge {
+  position: absolute;
+  top: 24px;
+  left: 52px;
+  z-index: 500;
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 5px 12px;
+  border-radius: 999px;
+  background: rgba(255, 253, 247, 0.94);
+  border: 1px solid var(--border, #e5d8c8);
+  box-shadow: 0 4px 12px rgba(28, 36, 33, 0.12);
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--ink, #24211e);
+  pointer-events: none;
+}
+.planner-map-route-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  flex-shrink: 0;
+}
+.planner-map-stop-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin: 4px 0 12px;
+}
+.planner-map-stop-card {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 11px 14px;
+  border-radius: 14px;
+  border: 1px solid var(--border, #ebddd0);
+  background: var(--surface, #fffdf9);
+  color: var(--ink, #24211e);
+  text-align: left;
+  cursor: pointer;
+  transition: border-color 0.16s ease, box-shadow 0.16s ease, transform 0.12s ease;
+}
+.planner-map-stop-card:hover,
+.planner-map-stop-card.is-active {
+  border-color: var(--accent, #dc563c);
+  box-shadow: 0 4px 14px rgba(220, 86, 60, 0.1);
+}
+.planner-map-stop-num {
+  width: 28px;
+  height: 28px;
+  border-radius: 50%;
+  color: #ffffff;
+  font-size: 13px;
+  font-weight: 700;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+.planner-map-stop-info {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.planner-map-stop-title {
+  font-size: 14px;
+  font-weight: 700;
+  color: var(--ink, #24211e);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.planner-map-stop-meta {
+  font-size: 12px;
+  color: var(--muted, #7a6f68);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.planner-map-stop-price {
+  flex-shrink: 0;
+  font-size: 12px;
+  font-weight: 700;
+  color: #c44a31;
+  background: rgba(220, 86, 60, 0.1);
+  padding: 4px 10px;
+  border-radius: 999px;
+}
+.planner-map-stop-price.is-free {
+  color: #24785e;
+  background: rgba(43, 138, 110, 0.11);
+}
 .planner-map .leaflet-container { font-family: inherit; }
 @media (max-width: 600px) {
   .planner-map-canvas { height: 350px; }
   .planner-map-expanded { inset: 6px; padding: 14px; }
+  .planner-map-expanded .planner-map-canvas { height: 42vh; min-height: 260px; }
 }
 /* 攻略沿用主题文字色，长段落和链接在手机卡片内自然换行。 */
 .planner-activity-guide {

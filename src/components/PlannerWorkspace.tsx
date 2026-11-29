@@ -2741,29 +2741,29 @@ export default function PlannerWorkspace(props: PlannerWorkspaceProps) {
             if (picked.length === 0) return null;
             return (
               <div className="discover-floating-bar" role="region" aria-label={t('已选候选目的地', 'Selected destinations')}>
-                <div className="discover-floating-copy">
-                  <strong>{t(`已选 ${picked.length} 个地点`, `${picked.length} selected`)}</strong>
-                  <div className="discover-floating-chips">
-                    {picked.map(({ item, key }) => (
-                      <span key={key} className="discover-floating-chip">
-                        {item.title}
-                        <button
-                          type="button"
-                          aria-label={t(`移除 ${item.title}`, `Remove ${item.title}`)}
-                          onClick={() => toggleDiscoverSelection(key)}
-                        >
-                          ×
-                        </button>
-                      </span>
-                    ))}
-                  </div>
+                <div className="discover-floating-chips">
+                  {picked.map(({ item, key }) => (
+                    <span key={key} className="discover-floating-chip" title={item.title}>
+                      <span className="discover-floating-chip-label">{item.title}</span>
+                      <button
+                        type="button"
+                        aria-label={t(`移除 ${item.title}`, `Remove ${item.title}`)}
+                        onClick={() => toggleDiscoverSelection(key)}
+                      >
+                        ×
+                      </button>
+                    </span>
+                  ))}
                 </div>
-                <div className="discover-floating-actions">
-                  <button type="button" className="text-button" onClick={() => setSelectedDiscoverKeys([])}>
-                    {t('清空', 'Clear')}
-                  </button>
-                  <button type="button" className="primary" onClick={startForSelectedDiscover}>
-                    {t(`已选 ${picked.length} 个 · 综合生成行程 →`, `Plan ${picked.length} Combined →`)}
+                <div className="discover-floating-footer">
+                  <div className="discover-floating-meta">
+                    <strong>{t(`已选 ${picked.length} 个`, `${picked.length} selected`)}</strong>
+                    <button type="button" className="text-button" onClick={() => setSelectedDiscoverKeys([])}>
+                      {t('清空', 'Clear')}
+                    </button>
+                  </div>
+                  <button type="button" className="primary discover-floating-submit" onClick={startForSelectedDiscover}>
+                    {t('综合生成行程 →', 'Generate Trip →')}
                   </button>
                 </div>
               </div>

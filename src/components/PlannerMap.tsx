@@ -59,6 +59,29 @@ function compactMapLabel(raw: string): string {
   return clean.length > 10 ? `${clean.slice(0, 10)}…` : clean;
 }
 
+function formatStopDuration(startTime?: string, endTime?: string): string {
+  if (!startTime || !endTime) return '';
+  const parse = (v: string) => {
+    const m = /^(\d{1,2}):(\d{2})$/.exec(v.trim());
+    return m ? Number(m[1]) * 60 + Number(m[2]) : null;
+  };
+  const s = parse(startTime);
+  const e = parse(endTime);
+  if (s === null || e === null || e <= s) return '';
+  const mins = e - s;
+  if (mins < 60) return `建议 ${mins} 分钟`;
+  const hrs = Math.round((mins / 60) * 10) / 10;
+  return `建议 ${Number.isInteger(hrs) ? hrs : hrs.toFixed(1)} 小时`;
+}
+
+function formatStopPrice(costs?: Array<{ unitPriceCents?: number | null }>): string {
+  if (!costs || !costs.length) return '免费';
+  const main = costs.find((c) => (c.unitPriceCents ?? 0) > 0);
+  if (!main || !main.unitPriceCents) return '免费';
+  const yuan = main.unitPriceCents / 100;
+  return `¥${Number.isInteger(yuan) ? yuan : yuan.toFixed(0)}`;
+}
+
 /** 计划保存后自动准备坐标；只有底图在展开时加载，避免地图界面决定数据是否存在。 */
 export default function PlannerMap({ content, hotels = {}, wishlist = [], savedPositions = {}, onSavePositions, onScheduleWishlist }: {
   content: PlannerContent; hotels?: Record<string, string>; wishlist?: WishlistPlace[];
@@ -85,6 +108,8 @@ export default function PlannerMap({ content, hotels = {}, wishlist = [], savedP
   const triedTileUrlsRef = useRef<Set<string>>(new Set());
   const host = useRef<HTMLDivElement>(null);
   const map = useRef<L.Map | null>(null);
+  const markerMapRef = useRef<Map<string, L.Marker>>(new Map());
+  const [activeStopKey, setActiveStopKey] = useState('');
   const places = useMemo(() => datedPlannerMapPlaces(content, hotels), [content, hotels]);
   const defaultCity = content.cities[0]?.name ?? '';
   const wishlistPlaces = useMemo(
@@ -121,6 +146,31 @@ export default function PlannerMap({ content, hotels = {}, wishlist = [], savedP
   const colors = ['#187b72', '#b36522', '#5967b4', '#a24778', '#447c33'];
   const colorForDate = (value: string) => colors[content.days.findIndex((day) => day.date === value) % colors.length];
   const positionMap = new Map(positions.map((position) => [position.key, position]));
+  const expandedStops = useMemo(() => {
+    const filtered = stops.filter((stop) => !date || stop.visits[0].date === date);
+    return filtered.map((stop) => {
+      const visit = stop.visits[0];
+      const dayIndex = content.days.findIndex((d) => d.date === visit.date);
+      const day = dayIndex >= 0 ? content.days[dayIndex] : undefined;
+      const activity = day?.activities.find((a) => a.title === visit.title)
+        ?? day?.activities.find((a) => a.location === stop.name || a.title.includes(stop.name));
+      const duration = formatStopDuration(activity?.startTime, activity?.endTime);
+      const snippet = (activity?.description || '').replace(/[。；;！!].*$/, '').trim();
+      const shortSnippet = snippet.length > 16 ? `${snippet.slice(0, 16)}…` : snippet;
+      const meta = [activity?.startTime || '', duration, shortSnippet].filter(Boolean).join(' · ');
+      return {
+        key: stop.key,
+        order: visit.order,
+        date: visit.date,
+        dayIndex: dayIndex >= 0 ? dayIndex + 1 : 1,
+        color: colorForDate(visit.date),
+        title: plannerDisplayText(activity?.title || visit.title || stop.name, content),
+        meta: meta || `${visit.date} · ${stop.city}`,
+        priceText: formatStopPrice(activity?.costs),
+        located: positionMap.get(stop.key)?.status === 'located',
+      };
+    });
+  }, [stops, date, content, positions]);
 
   useEffect(() => {
     if (date && !content.days.some((day) => day.date === date)) setDate('');
@@ -308,6 +358,7 @@ export default function PlannerMap({ content, hotels = {}, wishlist = [], savedP
       }
     };
     const showPermanentTooltip = visible.length <= 4;
+    markerMapRef.current.clear();
     for (const place of visible) {
       const position = positionMap.get(place.key);
       const coord = spreadCoords.get(place.key);
@@ -357,10 +408,11 @@ export default function PlannerMap({ content, hotels = {}, wishlist = [], savedP
       const label = document.createElement('span');
       const shortName = compactMapLabel(place.name);
       label.textContent = `${!date ? `${visits[0].date.slice(5)} · ` : ''}${shortName}`;
-      L.marker([coord[0], coord[1]], { title: `${numbers} · ${place.name}`,
+      const marker = L.marker([coord[0], coord[1]], { title: `${numbers} · ${place.name}`,
         icon: L.divIcon({ className: 'planner-number-marker', html: `<span style="background:${color}">${numbers}</span>`, iconSize: [32, 32], iconAnchor: [16, 16] }),
       }).bindPopup(popup, { maxWidth: 260, keepInView: true })
         .bindTooltip(label, { permanent: showPermanentTooltip, direction: 'top', offset: [0, -17], className: 'planner-stop-label' }).addTo(markers);
+      markerMapRef.current.set(place.key, marker);
     }
     // 叠加显示小红书「待选灵感池」点位，方便用户一眼看出离哪天行程顺路。
     for (const entry of wishlistPlaces) {
@@ -487,7 +539,47 @@ export default function PlannerMap({ content, hotels = {}, wishlist = [], savedP
       {notice && <p className="planner-banner">{notice}</p>}
       {error && <p className="planner-error" role="alert">{error}</p>}
       {tileError && <p className="planner-error" role="alert">地图底图加载失败，请检查网络后重试。</p>}
-      <div className="planner-map-canvas" ref={host} aria-label="可缩放和拖动的真实地图" />
+      <div className="planner-map-canvas-wrap">
+        <div className="planner-map-canvas" ref={host} aria-label="可缩放和拖动的真实地图" />
+        {expanded && expandedStops.length >= 2 && (
+          <div className="planner-map-route-badge" aria-hidden="true">
+            <span className="planner-map-route-dot" style={{ background: expandedStops[0].color }} />
+            <span>
+              {expandedStops.slice(0, 6).map((s) => s.order).join(' → ')}
+              {expandedStops.length > 6 ? ' …' : ''} 不走回头路
+            </span>
+          </div>
+        )}
+      </div>
+      {expanded && expandedStops.length > 0 && (
+        <div className="planner-map-stop-list" aria-label="路线站点顺序列表">
+          {expandedStops.map((stop, idx) => (
+            <button
+              key={`${stop.key}-${idx}`}
+              type="button"
+              className={`planner-map-stop-card ${activeStopKey === stop.key ? 'is-active' : ''}`}
+              onClick={() => {
+                setActiveStopKey(stop.key);
+                const m = markerMapRef.current.get(stop.key);
+                const inst = map.current;
+                if (m && inst) {
+                  inst.flyTo(m.getLatLng(), Math.max(inst.getZoom(), 14), { duration: 0.45 });
+                  m.openPopup();
+                }
+              }}
+            >
+              <span className="planner-map-stop-num" style={{ background: stop.color }}>{stop.order}</span>
+              <span className="planner-map-stop-info">
+                <strong className="planner-map-stop-title">{stop.title}</strong>
+                <span className="planner-map-stop-meta">{stop.meta}</span>
+              </span>
+              <span className={`planner-map-stop-price ${stop.priceText === '免费' ? 'is-free' : ''}`}>
+                {stop.priceText}
+              </span>
+            </button>
+          ))}
+        </div>
+      )}
       <small className="muted">
         数字为当天到访顺序，箭头为行程顺序示意
         {wishlistPlaces.length > 0 ? `；★ 为待选灵感池点位（已定位 ${wishlistPlaces.filter((p) => positionMap.get(p.key)?.status === 'located').length}/${wishlistPlaces.length} 个），点击可直接排入行程。` : '。'}
