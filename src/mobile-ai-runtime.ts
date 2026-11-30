@@ -1901,13 +1901,19 @@ const MOBILE_CITY_ADCODES: Array<[string, string, string]> = [
 export async function handleMobilePlannerApi<T>(
   endpoint: string,
   body: unknown,
-  _signal: AbortSignal,
+  signal: AbortSignal,
   onProgress: (stage: string) => void,
 ): Promise<T> {
   const payload = (body && typeof body === 'object' ? body : {}) as Record<string, unknown>;
 
   if (endpoint === 'health') {
     return buildMobileAiStatus() as unknown as T;
+  }
+
+  if (endpoint === 'booking-parse') {
+    // 票据不走现有在线模型通道，付费/免费模型及登录状态均不影响本机识别。
+    const { recognizeBookingOnDevice } = await import('./booking-ocr');
+    return await recognizeBookingOnDevice(payload.imageDataUrl, payload.planContext, signal, onProgress) as T;
   }
 
   if (endpoint === 'normalize-external') {

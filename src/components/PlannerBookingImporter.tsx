@@ -111,7 +111,7 @@ export function PlannerBookingDialog({ plan, defaultDate = plan?.content.days[0]
     if (parsing) return;
     setParsing(true);
     setErrorText('');
-    setStatusText('正在读取截图并交给 AI 提取订单信息（截图不会保存）…');
+    setStatusText('正在读取截图并提取订单信息…');
     try {
       const imageDataUrl = await compressScreenshotForParse(file);
       const result = await plannerApi<{ bookings: BookingRecord[]; providerLabel?: string }>(

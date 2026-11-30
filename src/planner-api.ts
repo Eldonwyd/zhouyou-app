@@ -1,4 +1,5 @@
-import { plannerApiUrl } from './api-base';
+import { Capacitor } from '@capacitor/core';
+import { getPlannerApiOrigin, plannerApiUrl } from './api-base';
 import { cachePlannerResponsePhotos } from './planner-photo-cache';
 import { readLanguage } from './i18n';
 import { isWebTourMode } from './web-tour';
@@ -25,7 +26,9 @@ export async function plannerApi<T>(
       ? 'AI planning is disabled in Online Web Tour mode. Please download the Desktop or Mobile client for full AI capabilities.'
       : '在线体验模式暂不支持 AI 调用，请下载电脑桌面版或手机客户端解锁完整 AI 规划与离线 OCR。');
   }
-  if (isMobileNativeAiActive()) {
+  // iOS 即使未安装自定义 AI 桥接插件，也能通过浏览器 Worker 在设备内识票。
+  const useNativeBookingOcr = endpoint === 'booking-parse' && Capacitor.isNativePlatform() && !getPlannerApiOrigin();
+  if (useNativeBookingOcr || isMobileNativeAiActive()) {
     return handleMobilePlannerApi<T>(endpoint, body, signal, onProgress);
   }
   // 桌面端切换使用「周游免费体验 AI」时，走云端免费通道；切回本地其他模型时关闭免费标记

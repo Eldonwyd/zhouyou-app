@@ -836,14 +836,14 @@ export default function TicketWalletView({ trips, initialTripId = null, lockedTr
         AbortSignal.timeout(95000),
         (stage) => setLookupStatus(stage),
       );
-      const first = result.bookings?.find((b) => b.kind === 'train' || b.kind === 'flight' || b.kind === 'ticket') ?? result.bookings?.[0];
+      const first = result.bookings?.find((b) => b.kind === 'train' || b.kind === 'flight' || b.kind === 'ticket');
       if (!first) throw new Error('未在截图中识别到车票、航班或门票信息');
       const nextKind: TicketKind = first.kind === 'flight' ? 'flight' : first.kind === 'ticket' ? 'ticket' : 'train';
       setDraft((prev) => ({
         ...prev,
         kind: nextKind,
         fromPlace: first.fromLocation || first.city || prev.fromPlace,
-        toPlace: first.toLocation || first.title || prev.toPlace,
+        toPlace: first.toLocation || (first.kind === 'ticket' ? first.title : '') || prev.toPlace,
         date: first.date || prev.date,
         time: first.startTime || prev.time,
         arriveTime: first.endTime || prev.arriveTime,
@@ -1084,7 +1084,7 @@ export default function TicketWalletView({ trips, initialTripId = null, lockedTr
                 disabled={parsingShot || lookingUp}
                 onClick={() => shotInputRef.current?.click()}
               >
-                <span>{parsingShot ? t('识别中…', 'Parsing…') : t('✦ AI 截图识别', '✦ AI Scan Screenshot')}</span>
+                <span>{parsingShot ? t('识别中…', 'Parsing…') : t('✦ 截图识别', '✦ Scan Screenshot')}</span>
               </button>
               <input
                 ref={shotInputRef}
