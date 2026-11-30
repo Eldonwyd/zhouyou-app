@@ -5865,14 +5865,27 @@
   display: flex;
   align-items: stretch;
   gap: 6px;
-}
-.city-list-row > button:first-child {
-  flex: 1;
+  /* 网格项允许收缩，避免长自治州名称把双列城市索引撑出横向滚动条。 */
   min-width: 0;
 }
-.city-wish-btn {
+.city-list-row > button:first-child {
+  /* 覆盖通用城市按钮的 width: 100%，主按钮只使用星标以外的剩余空间。 */
+  flex: 1 1 0;
+  width: auto;
+  min-width: 0;
+}
+.city-list .city-name {
+  /* 各断点的按钮高度固定；名称单行省略，完整名称仍由主按钮的 title 提供。 */
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.city-list-row > .city-wish-btn {
+  /* 选择器需高于 .city-list button，否则通用 width: 100% 会把星标撑满一行。 */
+  flex: 0 0 36px;
   width: 36px;
-  flex-shrink: 0;
+  min-width: 36px;
+  padding: 0;
   border-radius: 12px;
   border: 1px solid var(--border, #e5d8c8);
   background: var(--surface, #fffdf9);
