@@ -60,7 +60,7 @@
 
 ## 🌟 Core Features
 
-> Note: The in-app UI supports Chinese (`zh-CN`) and English (`en`), defaulting to the warm **Vintage Journal** paper aesthetic.
+> The in-app UI supports Chinese (`zh-CN`) and English (`en`). **Candy Sticker** is the default skin.
 
 - **🤖 1. One-Click AI Roadbooks & All-in-One Trip Manager**: Generate complete day-by-day itineraries with place introductions, 4A/5A badges, real photos, transit connectors, and per-group budgets in one minute. Built-in backup plans & unvisited hotspots, spot locking, live conversational adjustments, ticket booking countdown reminders, and local PP-OCRv5 ticket screenshot import. Includes daily & monthly free AI quotas on sign-in, supports custom API keys and importing ChatGPT / Claude / Gemini subscriptions, plus one-click prompt export to craft itineraries with any external AI, synced across Windows, macOS, Linux, Android, iOS, and Web.
 - **🔗 2. Smooth App Switching — Popular Map Apps × Xiaohongshu**: Freely switch between major map apps with native mobile launch and automatic web fallback. Parse Xiaohongshu links or screenshots straight into your map inspiration pool, and jump to live Xiaohongshu tips or luggage storage searches in one tap.

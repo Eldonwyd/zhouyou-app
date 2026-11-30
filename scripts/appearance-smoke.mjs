@@ -6,6 +6,7 @@ import os from 'node:os';
 /** 独立上下文检查五套风格、明暗联动、持久化、跨页地图颜色及手机版布局。 */
 const browser = await chromium.launch({ executablePath: 'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe', headless: true });
 const context = await browser.newContext({ viewport: { width:1280, height:900 }, colorScheme:'light', serviceWorkers:'block' });
+await context.addInitScript(() => localStorage.setItem('zhouyou-onboarding-completed-v1', '1'));
 const page = await context.newPage();
 const errors = [];
 page.on('pageerror', (error) => errors.push(error.message));
@@ -13,9 +14,11 @@ const navigate = (name) => page.locator('.sidebar').getByRole('button', { name, 
 const bodyColor = () => page.evaluate(() => getComputedStyle(document.body).backgroundColor);
 try {
   await page.goto('http://localhost:5173/', { waitUntil:'networkidle' });
+  assert.equal(await page.evaluate(() => document.documentElement.dataset.appearance), 'candy');
+  assert.equal(await page.evaluate(() => localStorage.getItem('travel-appearance')), null, '默认值不写成用户偏好');
   await navigate('个人中心');
   const colors = new Set();
-  const styles = [['white','简洁白'], ['warm','草木暖日'], ['peach','杏桃汽水'], ['coast','海边假日'], ['journal','复古手账']];
+  const styles = [['white','简洁纯白'], ['warm','草木暖日'], ['candy','糖果贴纸'], ['coast','海盐晴空'], ['journal','复古手账']];
   for (const [id, label] of styles) {
     await page.getByRole('button', { name:new RegExp(label) }).click();
     assert.equal(await page.evaluate(() => document.documentElement.dataset.appearance), id);
@@ -56,9 +59,10 @@ try {
   await page.screenshot({ path:path.join(os.tmpdir(), 'appearance-settings-mobile.png'), fullPage:true });
   // 跟随系统在任意风格下仍能自动切换，顶栏修改也同步回个人中心。
   await page.getByRole('group', { name:'明暗模式', exact:true }).getByRole('button', { name:'跟随系统', exact:true }).click();
+  const systemLightColor = await bodyColor();
   await page.emulateMedia({ colorScheme:'dark' });
-  await page.waitForTimeout(250);
-  assert.equal(await page.evaluate(() => getComputedStyle(document.documentElement).getPropertyValue('--paper').trim()), '#231f19');
+  await page.waitForFunction((lightColor) => getComputedStyle(document.body).backgroundColor !== lightColor, systemLightColor);
+  assert.equal(await page.locator('html').getAttribute('data-theme'), null);
   await page.locator('.theme-switch').click();
   assert.equal(await page.getByRole('group', { name:'明暗模式', exact:true }).getByRole('button', { name:'浅色', exact:true }).getAttribute('aria-pressed'), 'true');
   // 原数据结构不受外观偏好影响，没有产生旅行记录或账本。

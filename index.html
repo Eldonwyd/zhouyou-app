@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="zh-CN">
+<html lang="zh-CN" data-appearance="candy">
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover, interactive-widget=resizes-content" />
@@ -45,14 +45,12 @@
     <script>
       // 首帧前应用已保存的主题，避免深色模式下先闪白。
       try { var t = localStorage.getItem('travel-theme'); if (t === 'light' || t === 'dark') document.documentElement.dataset.theme = t; } catch (e) {}
-      // 风格同样在首帧前恢复，未设置时默认使用复古手账风，旧版 peach 平滑迁移。
+      // HTML 已设置首帧默认皮肤。只用有效的历史选择覆盖它，兼容旧版 peach。
       try {
         var a = localStorage.getItem('travel-appearance');
         if (a === 'peach') a = 'candy';
-        document.documentElement.dataset.appearance = ['candy', 'white', 'journal', 'coast', 'warm'].includes(a) ? a : 'journal';
-      } catch (e) {
-        document.documentElement.dataset.appearance = 'journal';
-      }
+        if (['candy', 'white', 'journal', 'coast', 'warm'].includes(a)) document.documentElement.dataset.appearance = a;
+      } catch (e) {}
       // 字号在首帧前恢复，避免页面加载时字号跳动。
       try {
         var fs = localStorage.getItem('travel-font-scale');

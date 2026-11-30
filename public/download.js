@@ -59,13 +59,13 @@
       'hero.webBtn': 'Use Web App',
       'tour.eyebrow': 'INTERACTIVE WEB SANDBOX',
       'tour.h2': 'Experience the Web App Right Here',
-      'tour.p': 'Explore the Vintage Journal interface, light up 370+ China cities, and browse the sample Dali roadbook & photo journal. Install the client or full PWA to unlock cloud sync, friends, live AI, and photo storage.',
+      'tour.p': 'Explore the Candy Sticker interface, light up 370+ China cities, and browse the sample Dali roadbook & photo journal. Install the client or full PWA to unlock cloud sync, friends, live AI, and photo storage.',
       'features.eyebrow': 'ALL-IN-ONE TRAVEL TOOLKIT',
       'features.h2': 'Everything from Planning to Memories, Seamlessly Connected',
       'features.p': 'Stop juggling 6 separate apps. AI illustrated roadbooks with backup plans, native map & Xiaohongshu switching, friend group polls & auto AA, and footprint journals all in one place.',
       'showcase.eyebrow': 'REAL APP SHOWCASE',
       'showcase.h2': 'Real Interface Highlights, Built for Effortless Travel',
-      'showcase.p': 'Defaulting to the warm Vintage Journal look — switch tabs below to inspect AI roadbooks, group chat polls, auto AA settlement, footprint maps, and photo journals.',
+      'showcase.p': 'Candy Sticker is the default skin. Switch tabs below to preview AI roadbooks, footprint maps, and photo journals.',
       'compare.eyebrow': 'MULTI-PLATFORM EXPERIENCE',
       'compare.h2': 'Web, Mobile & Desktop — All Seamlessly Synced',
       'compare.p': 'Explore instantly in the browser, or install the free open-source Desktop/Mobile clients to sync itineraries, footprints, and friend chats across every device.',
@@ -257,10 +257,11 @@
     tourStage.classList.remove('is-mobile-view');
   }
 
-  /* ---------- 6. 核心界面精选画廊：6 核心场景（默认复古手账，支持可选 5 套皮肤预览） ---------- */
+  /* ---------- 6. 核心界面精选画廊：支持 5 套皮肤预览 ---------- */
+  const DEFAULT_SKIN = 'candy';
   const SKIN_META = {
-    journal: { name: '复古手账', desc: '默认主题 · 温润方格纸纹与温暖衬线标题，沉浸如翻阅纸本手账。' },
-    candy: { name: '糖果贴纸', desc: '明快珊瑚红与手绘贴纸元素，轻快活泼。' },
+    journal: { name: '复古手账', desc: '温润方格纸纹与温暖衬线标题，沉浸如翻阅纸本手账。' },
+    candy: { name: '糖果贴纸', desc: '默认主题 · 明快珊瑚红与手绘贴纸元素，轻快活泼。' },
     white: { name: '简洁纯白', desc: '干净纯白画布与松绿点缀，聚焦地图与内容本身。' },
     coast: { name: '海盐晴空', desc: '清透浅海蓝与深青色搭配，视觉清爽通透。' },
     warm: { name: '草木暖日', desc: '柔和草木绿与暖日米白，书卷气息十足。' },
@@ -307,7 +308,7 @@
   const skinBtns = document.querySelectorAll('[data-skin-preview]');
   let activeShotTab = 'planner';
   let activeMapTone = 'light';
-  let activeSkin = 'journal';
+  let activeSkin = DEFAULT_SKIN;
 
   let switchSeq = 0;
   let dimTimer = null;
@@ -331,7 +332,7 @@
   function renderShowcase() {
     if (!showcaseImg) return;
     const tabInfo = TAB_META[activeShotTab] || TAB_META.planner;
-    const skinInfo = SKIN_META[activeSkin] || SKIN_META.journal;
+    const skinInfo = SKIN_META[activeSkin] || SKIN_META[DEFAULT_SKIN];
     let fileName;
     let title;
     let desc;
