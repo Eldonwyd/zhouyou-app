@@ -73,8 +73,8 @@ Beijingxi Xian
 限乘当日当次车`, null);
 assert.equal(redPaper.kind, 'train');
 assert.equal(redPaper.code, 'K471');
-assert.equal(redPaper.fromLocation, '北京西');
-assert.equal(redPaper.toLocation, '西安');
+assert.equal(redPaper.fromLocation, '北京西站');
+assert.equal(redPaper.toLocation, '西安站');
 assert.equal(redPaper.date, '2026-05-01');
 assert.equal(redPaper.startTime, '18:25');
 assert.equal(redPaper.amountYuan, 263.5);
@@ -97,4 +97,48 @@ assert.equal(splitPaper.startTime, '08:15');
 assert.equal(splitPaper.amountYuan, 117);
 assert.equal(splitPaper.seatOrRoom, '12车04F号 · 一等座 · 5B检票口');
 
-console.log('On-device booking extraction: order types, paper tickets, dates, prices, and ambiguous screenshots OK');
+// 纸质车票“南京南站”被底纹误读成“南京丙站”时，结合拼音行与方位纠偏自动还原为“南京南站”
+const typoPaper = bookingFromOcr(`南京 丙 站 G3325 涟水 站
+NANJINGNAN LIANSHUI
+2026 年 03 月 24 日 17:23 开
+￥151.0 元 二 等 座`, null);
+assert.equal(typoPaper.kind, 'train');
+assert.equal(typoPaper.code, 'G3325');
+assert.equal(typoPaper.fromLocation, '南京南站');
+assert.equal(typoPaper.toLocation, '涟水站');
+assert.equal(typoPaper.date, '2026-03-24');
+assert.equal(typoPaper.startTime, '17:23');
+assert.equal(typoPaper.amountYuan, 151);
+
+// 携程/航旅风格中文机票截图（无“起飞机场：”标签、含航司简称与航站楼）
+const ctripFlight = bookingFromOcr(`东航 MU5801 经济舱
+2026年05月02日
+08:15 南京禄口 T2
+10:35 广州白云 T2
+实付金额 ￥680`, null);
+assert.equal(ctripFlight.kind, 'flight');
+assert.equal(ctripFlight.code, 'MU5801');
+assert.equal(ctripFlight.fromLocation, '南京禄口 T2');
+assert.equal(ctripFlight.toLocation, '广州白云 T2');
+assert.equal(ctripFlight.date, '2026-05-02');
+assert.equal(ctripFlight.startTime, '08:15');
+assert.equal(ctripFlight.endTime, '10:35');
+assert.equal(ctripFlight.amountYuan, 680);
+assert.equal(ctripFlight.seatOrRoom, '经济舱');
+
+// 纸质登机牌（中英混合 + IATA三字码 + 英文月日 + 登机口与座位 + 干扰编号不误报多航班）
+const boardingPass = bookingFromOcr(`BOARDING PASS 登机牌
+FLIGHT CA1501 ET0987
+PEK  SHA
+DATE 24MAR26  09:40
+GATE C12  SEAT 18A
+经济舱`, null);
+assert.equal(boardingPass.kind, 'flight');
+assert.equal(boardingPass.code, 'CA1501');
+assert.equal(boardingPass.fromLocation, '北京首都机场');
+assert.equal(boardingPass.toLocation, '上海虹桥机场');
+assert.equal(boardingPass.date, '2026-03-24');
+assert.equal(boardingPass.startTime, '09:40');
+assert.equal(boardingPass.seatOrRoom, '经济舱 · 18A · 登机口C12');
+
+console.log('On-device booking extraction: order types, paper tickets, flights, dates, prices, and ambiguous screenshots OK');

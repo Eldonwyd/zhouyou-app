@@ -170,6 +170,8 @@ export interface AdministrativeFeature {
     level?: string;
     parent?: { adcode: number | string };
     acroutes?: Array<number | string>;
+    center?: [number, number];
+    centroid?: [number, number];
   };
   geometry: {
     type: 'Polygon' | 'MultiPolygon';

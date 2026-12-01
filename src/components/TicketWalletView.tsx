@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import type { AdministrativeGeoJSON, Journey } from '../types';
 import type { BookingRecord } from '../planner-types';
-import { getCachedNationalMap, loadNationalMap } from '../map-data';
+import { getCachedNationalMap, getCachedProvinceMap, loadNationalMap, loadProvinceMap } from '../map-data';
 import { createLocalId, currency, downloadBlob, localDay } from '../utils';
 import { plannerApi } from '../planner-api';
 import {
@@ -215,7 +215,7 @@ function TicketRouteEmptyArt() {
   );
 }
 
-/** 互动 SVG 出行路线图预览组件（基于真实离线中国行政区划底图） */
+/** 互动 SVG 出行路线图预览组件（基于真实离线中国省+地级市两级行政区划底图） */
 export function TicketRouteSvgPreview({
   tickets,
   onAddTicket,
@@ -225,6 +225,7 @@ export function TicketRouteSvgPreview({
 }) {
   const segments = useMemo(() => extractRouteSegments(tickets), [tickets]);
   const [chinaGeo, setChinaGeo] = useState<AdministrativeGeoJSON | null>(() => getCachedNationalMap());
+  const [cityMaps, setCityMaps] = useState<Record<string, AdministrativeGeoJSON>>({});
 
   useEffect(() => {
     if (chinaGeo) return;
@@ -237,7 +238,161 @@ export function TicketRouteSvgPreview({
     return () => { active = false; };
   }, [chinaGeo]);
 
-  if (segments.length === 0) {
+  const W = 720;
+  const H = 400;
+
+  const viewport = useMemo(() => {
+    if (segments.length === 0) return null;
+    const allCoords = segments.flatMap((s) => [s.from.coord, s.to.coord]);
+    const lngs = allCoords.map((c) => c[0]);
+    const lats = allCoords.map((c) => c[1]);
+    const rawMinLng = Math.min(...lngs);
+    const rawMaxLng = Math.max(...lngs);
+    const rawMinLat = Math.min(...lats);
+    const rawMaxLat = Math.max(...lats);
+    const midLat = (rawMinLat + rawMaxLat) / 2;
+    const cosLat = Math.max(0.45, Math.cos((midLat * Math.PI) / 180));
+
+    let spanLng = Math.max(4.6, (rawMaxLng - rawMinLng) * 1.48);
+    let spanLat = Math.max(3.0, (rawMaxLat - rawMinLat) * 1.56);
+    const targetRatio = W / H;
+    const currentRatio = (spanLng * cosLat) / spanLat;
+    if (currentRatio > targetRatio) {
+      spanLat = (spanLng * cosLat) / targetRatio;
+    } else {
+      spanLng = (spanLat * targetRatio) / cosLat;
+    }
+    const centerLng = (rawMinLng + rawMaxLng) / 2;
+    const centerLat = (rawMinLat + rawMaxLat) / 2;
+    return {
+      minLng: centerLng - spanLng / 2,
+      maxLng: centerLng + spanLng / 2,
+      minLat: centerLat - spanLat / 2,
+      maxLat: centerLat + spanLat / 2,
+      spanLng,
+    };
+  }, [segments]);
+
+  // 自动加载当前视口内涉及省份的地级市矢量边界，让小站/县市周边地理轮廓清晰呈现
+  const visibleProvinceCodes = useMemo(() => {
+    if (!chinaGeo || !viewport) return [];
+    const padLng = viewport.spanLng * 0.28;
+    const padLat = (viewport.maxLat - viewport.minLat) * 0.32;
+    return chinaGeo.features
+      .filter((feature) => {
+        const c = feature.properties.center ?? feature.properties.centroid;
+        if (!c || c.length < 2) return false;
+        return (
+          c[0] >= viewport.minLng - padLng
+          && c[0] <= viewport.maxLng + padLng
+          && c[1] >= viewport.minLat - padLat
+          && c[1] <= viewport.maxLat + padLat
+        );
+      })
+      .map((f) => String(f.properties.adcode))
+      .filter((code) => /^\d{6}$/.test(code) && code !== '100000')
+      .slice(0, 14);
+  }, [chinaGeo, viewport]);
+
+  useEffect(() => {
+    if (!visibleProvinceCodes.length) return;
+    let active = true;
+    const initial: Record<string, AdministrativeGeoJSON> = {};
+    const toLoad: string[] = [];
+    for (const code of visibleProvinceCodes) {
+      const cached = getCachedProvinceMap(code);
+      if (cached) initial[code] = cached;
+      else toLoad.push(code);
+    }
+    if (Object.keys(initial).length > 0) {
+      setCityMaps((prev) => ({ ...prev, ...initial }));
+    }
+    if (!toLoad.length) return;
+    void Promise.all(
+      toLoad.map((code) => loadProvinceMap(code).then((geo) => [code, geo] as const).catch(() => null)),
+    ).then((loaded) => {
+      if (!active) return;
+      const patch: Record<string, AdministrativeGeoJSON> = {};
+      for (const item of loaded) {
+        if (item) patch[item[0]] = item[1];
+      }
+      if (Object.keys(patch).length > 0) {
+        setCityMaps((prev) => ({ ...prev, ...patch }));
+      }
+    });
+    return () => { active = false; };
+  }, [visibleProvinceCodes]);
+
+  const project = ([lng, lat]: [number, number]): [number, number] => {
+    if (!viewport) return [0, 0];
+    return [
+      ((lng - viewport.minLng) / (viewport.maxLng - viewport.minLng)) * W,
+      H - ((lat - viewport.minLat) / (viewport.maxLat - viewport.minLat)) * H,
+    ];
+  };
+
+  const buildFeaturePath = (geometry: AdministrativeGeoJSON['features'][number]['geometry'], dense = false): string => {
+    const buildRings = (rings: number[][][]): string =>
+      rings
+        .map((ring) => {
+          if (ring.length < 3) return '';
+          const step = dense
+            ? (ring.length > 360 ? 3 : ring.length > 140 ? 2 : 1)
+            : (ring.length > 260 ? 3 : ring.length > 100 ? 2 : 1);
+          let d = '';
+          for (let i = 0; i < ring.length; i += step) {
+            const [x, y] = project([ring[i][0], ring[i][1]]);
+            d += `${i === 0 ? 'M' : 'L'}${x.toFixed(1)} ${y.toFixed(1)} `;
+          }
+          return `${d}Z`;
+        })
+        .filter(Boolean)
+        .join(' ');
+    const { type, coordinates } = geometry;
+    return type === 'Polygon'
+      ? buildRings(coordinates as number[][][])
+      : (coordinates as number[][][][]).map((poly) => buildRings(poly)).join(' ');
+  };
+
+  const provincePaths = useMemo(() => {
+    if (!chinaGeo || !viewport) return [];
+    return chinaGeo.features.map((feature) => {
+      const c = feature.properties.center ?? feature.properties.centroid;
+      const pos = c && c.length >= 2 ? project([c[0], c[1]]) : null;
+      const shortName = String(feature.properties.name || '')
+        .replace(/(?:省|市|壮族自治区|回族自治区|维吾尔自治区|自治区|特别行政区)$/, '');
+      return {
+        id: String(feature.properties.adcode),
+        d: buildFeaturePath(feature.geometry, false),
+        label: shortName,
+        pos,
+      };
+    });
+  }, [chinaGeo, viewport]);
+
+  const cityFeatures = useMemo(() => {
+    if (!viewport) return [];
+    const list: Array<{ id: string; d: string; label: string; pos: [number, number] | null }> = [];
+    for (const code of visibleProvinceCodes) {
+      const geo = cityMaps[code];
+      if (!geo) continue;
+      for (const feature of geo.features) {
+        const c = feature.properties.center ?? feature.properties.centroid;
+        const pos = c && c.length >= 2 ? project([c[0], c[1]]) : null;
+        const shortName = String(feature.properties.name || '')
+          .replace(/(?:市|地区|盟|自治州|林区)$/, '');
+        list.push({
+          id: `${code}-${feature.properties.adcode}`,
+          d: buildFeaturePath(feature.geometry, true),
+          label: shortName,
+          pos,
+        });
+      }
+    }
+    return list;
+  }, [cityMaps, visibleProvinceCodes, viewport]);
+
+  if (segments.length === 0 || !viewport) {
     return (
       <div className="ticket-route-empty">
         <TicketRouteEmptyArt />
@@ -253,66 +408,6 @@ export function TicketRouteSvgPreview({
     );
   }
 
-  const allCoords = segments.flatMap((s) => [s.from.coord, s.to.coord]);
-  const lngs = allCoords.map((c) => c[0]);
-  const lats = allCoords.map((c) => c[1]);
-  const rawMinLng = Math.min(...lngs);
-  const rawMaxLng = Math.max(...lngs);
-  const rawMinLat = Math.min(...lats);
-  const rawMaxLat = Math.max(...lats);
-  const midLat = (rawMinLat + rawMaxLat) / 2;
-  const cosLat = Math.max(0.45, Math.cos((midLat * Math.PI) / 180));
-
-  const W = 720;
-  const H = 400;
-  let spanLng = Math.max(4.8, (rawMaxLng - rawMinLng) * 1.48);
-  let spanLat = Math.max(3.2, (rawMaxLat - rawMinLat) * 1.56);
-  // Keep map aspect ratio natural (no squished China silhouette)
-  const targetRatio = W / H;
-  const currentRatio = (spanLng * cosLat) / spanLat;
-  if (currentRatio > targetRatio) {
-    spanLat = (spanLng * cosLat) / targetRatio;
-  } else {
-    spanLng = (spanLat * targetRatio) / cosLat;
-  }
-  const centerLng = (rawMinLng + rawMaxLng) / 2;
-  const centerLat = (rawMinLat + rawMaxLat) / 2;
-  const minLng = centerLng - spanLng / 2;
-  const maxLng = centerLng + spanLng / 2;
-  const minLat = centerLat - spanLat / 2;
-  const maxLat = centerLat + spanLat / 2;
-
-  const project = ([lng, lat]: [number, number]): [number, number] => [
-    ((lng - minLng) / (maxLng - minLng)) * W,
-    H - ((lat - minLat) / (maxLat - minLat)) * H,
-  ];
-
-  const provincePaths = useMemo(() => {
-    if (!chinaGeo) return [];
-    const buildRings = (rings: number[][][]): string =>
-      rings
-        .map((ring) => {
-          if (ring.length < 3) return '';
-          const step = ring.length > 260 ? 3 : ring.length > 100 ? 2 : 1;
-          let d = '';
-          for (let i = 0; i < ring.length; i += step) {
-            const [x, y] = project([ring[i][0], ring[i][1]]);
-            d += `${i === 0 ? 'M' : 'L'}${x.toFixed(1)} ${y.toFixed(1)} `;
-          }
-          return `${d}Z`;
-        })
-        .filter(Boolean)
-        .join(' ');
-
-    return chinaGeo.features.map((feature) => {
-      const { type, coordinates } = feature.geometry;
-      const d = type === 'Polygon'
-        ? buildRings(coordinates as number[][][])
-        : (coordinates as number[][][][]).map((poly) => buildRings(poly)).join(' ');
-      return { id: String(feature.properties.adcode), d };
-    });
-  }, [chinaGeo, minLng, maxLng, minLat, maxLat]);
-
   const uniqueNodes: Array<{ name: string; coord: [number, number]; order: number }> = [];
   const seen = new Set<string>();
   for (const seg of segments) {
@@ -325,14 +420,16 @@ export function TicketRouteSvgPreview({
       uniqueNodes.push({ name: seg.to.cityName, coord: seg.to.coord, order: uniqueNodes.length + 1 });
     }
   }
+  const nodePositions = uniqueNodes.map((n) => ({ ...n, pos: project(n.coord) }));
+  const showCityLabels = viewport.spanLng <= 18;
 
   return (
     <div className="ticket-route-svg-wrap">
       <svg viewBox={`0 0 ${W} ${H}`} className="ticket-route-svg" role="img" aria-label="出行路线图">
         <defs>
           <linearGradient id="zyRouteOcean" x1="0" y1="0" x2="0" y2="1">
-            <stop offset="0%" stopColor="#e7f2fa" />
-            <stop offset="100%" stopColor="#f3f8fc" />
+            <stop offset="0%" stopColor="#e4f0f8" />
+            <stop offset="100%" stopColor="#f2f7fb" />
           </linearGradient>
           <clipPath id="zyRouteMapClip">
             <rect x="0" y="0" width={W} height={H} rx="16" />
@@ -341,17 +438,84 @@ export function TicketRouteSvgPreview({
         <g clipPath="url(#zyRouteMapClip)">
           <rect x="0" y="0" width={W} height={H} fill="url(#zyRouteOcean)" />
 
-          {/* 真实中国行政区划矢量底图 */}
+          {/* 省级陆地底色 */}
           {provincePaths.map((prov) => (
             <path
               key={prov.id}
               d={prov.d}
               fill="#fffcf6"
-              stroke="#d9cab9"
-              strokeWidth="1.05"
+              stroke="none"
+            />
+          ))}
+
+          {/* 地级市精细行政区划边界 */}
+          {cityFeatures.map((city) => (
+            <path
+              key={city.id}
+              d={city.d}
+              fill="none"
+              stroke="#e5d9cb"
+              strokeWidth="0.72"
               strokeLinejoin="round"
             />
           ))}
+
+          {/* 省级主边界（叠加在市级边界上方，层次更清晰） */}
+          {provincePaths.map((prov) => (
+            <path
+              key={`border-${prov.id}`}
+              d={prov.d}
+              fill="none"
+              stroke="#cbb7a1"
+              strokeWidth="1.25"
+              strokeLinejoin="round"
+            />
+          ))}
+
+          {/* 细微地名水印：放大区域显示周边地级市名，跨大区显示省名 */}
+          {showCityLabels
+            ? cityFeatures.map((city) => {
+                if (!city.pos || !city.label) return null;
+                const [cx, cy] = city.pos;
+                if (cx < 28 || cx > W - 28 || cy < 20 || cy > H - 16) return null;
+                const tooCloseToPin = nodePositions.some((n) => Math.hypot(n.pos[0] - cx, n.pos[1] - cy) < 42);
+                if (tooCloseToPin) return null;
+                return (
+                  <text
+                    key={`lbl-${city.id}`}
+                    x={cx}
+                    y={cy}
+                    textAnchor="middle"
+                    fill="#9e8e7e"
+                    fontSize="9.2"
+                    fontWeight="500"
+                    opacity="0.72"
+                  >
+                    {city.label}
+                  </text>
+                );
+              })
+            : provincePaths.map((prov) => {
+                if (!prov.pos || !prov.label) return null;
+                const [px, py] = prov.pos;
+                if (px < 28 || px > W - 28 || py < 20 || py > H - 16) return null;
+                const tooCloseToPin = nodePositions.some((n) => Math.hypot(n.pos[0] - px, n.pos[1] - py) < 44);
+                if (tooCloseToPin) return null;
+                return (
+                  <text
+                    key={`plbl-${prov.id}`}
+                    x={px}
+                    y={py}
+                    textAnchor="middle"
+                    fill="#a89886"
+                    fontSize="10.5"
+                    fontWeight="600"
+                    opacity="0.65"
+                  >
+                    {prov.label}
+                  </text>
+                );
+              })}
 
           {segments.map((seg, idx) => {
             const [x1, y1] = project(seg.from.coord);
@@ -379,7 +543,7 @@ export function TicketRouteSvgPreview({
                   stroke="#ffffff"
                   strokeWidth={seg.ticket.kind === 'flight' ? 5 : 5.6}
                   strokeLinecap="round"
-                  opacity="0.78"
+                  opacity="0.82"
                 />
                 <path
                   d={`M ${x1} ${y1} Q ${cx} ${cy} ${x2} ${y2}`}
@@ -397,7 +561,7 @@ export function TicketRouteSvgPreview({
                       width={pillW}
                       height="23"
                       rx="11.5"
-                      fill="rgba(255, 252, 247, 0.95)"
+                      fill="rgba(255, 252, 247, 0.96)"
                       stroke={color}
                       strokeWidth="1.35"
                     />
@@ -410,8 +574,8 @@ export function TicketRouteSvgPreview({
             );
           })}
 
-          {uniqueNodes.map((node) => {
-            const [nx, ny] = project(node.coord);
+          {nodePositions.map((node) => {
+            const [nx, ny] = node.pos;
             return (
               <g key={node.name}>
                 <circle cx={nx} cy={ny} r="10.5" fill="#dc563c" stroke="#fffcf6" strokeWidth="2.6" />
