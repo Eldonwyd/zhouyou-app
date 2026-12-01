@@ -156,6 +156,19 @@ async function ensureQuotaTables(db) {
           )
         `)
         .run();
+      await db
+        .prepare(`
+          CREATE TABLE IF NOT EXISTS beta_svip_registrations (
+            user_id TEXT PRIMARY KEY,
+            xhs_nickname TEXT NOT NULL,
+            joined_group INTEGER NOT NULL DEFAULT 1,
+            vip_expires_at TEXT NOT NULL,
+            svip_unlocked_at TEXT,
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+          )
+        `)
+        .run();
     })().catch((err) => {
       tablesReadyPromise = null;
       throw err;
@@ -164,11 +177,84 @@ async function ensureQuotaTables(db) {
   return tablesReadyPromise;
 }
 
+async function readMembershipProgress(db, user, config) {
+  const [betaRow, litCityRow, planRow, aiUsageRow, friendRow] = await Promise.all([
+    db
+      .prepare('SELECT user_id, xhs_nickname, joined_group, vip_expires_at, svip_unlocked_at, created_at FROM beta_svip_registrations WHERE user_id = ?')
+      .bind(user.id)
+      .first()
+      .catch(() => null),
+    db
+      .prepare("SELECT 1 AS ok FROM user_records WHERE user_id = ? AND store_name = 'marks' AND deleted_at IS NULL AND payload_json LIKE '%\"visited\":true%' LIMIT 1")
+      .bind(user.id)
+      .first()
+      .catch(() => null),
+    db
+      .prepare('SELECT 1 AS ok FROM ai_plans WHERE owner_id = ? AND deleted_at IS NULL LIMIT 1')
+      .bind(user.id)
+      .first()
+      .catch(() => null),
+    db
+      .prepare('SELECT 1 AS ok FROM free_ai_usage_monthly WHERE user_id = ? AND requests_count > 0 LIMIT 1')
+      .bind(user.id)
+      .first()
+      .catch(() => null),
+    db
+      .prepare("SELECT 1 AS ok FROM friendships WHERE status = 'accepted' AND (requester_id = ? OR addressee_id = ?) LIMIT 1")
+      .bind(user.id, user.id)
+      .first()
+      .catch(() => null),
+  ]);
+
+  const registered = Boolean(betaRow);
+  const hasLitCity = Boolean(litCityRow);
+  const hasGeneratedPlan = Boolean(planRow || aiUsageRow);
+  const hasAcceptedFriend = Boolean(friendRow);
+  const completedCount = [hasLitCity, hasGeneratedPlan, hasAcceptedFriend].filter(Boolean).length;
+  const tasksCompleted = completedCount === 3;
+  const nowMs = Date.now();
+  const betaVipActive = Boolean(
+    betaRow && betaRow.vip_expires_at && Number.isFinite(Date.parse(betaRow.vip_expires_at)) && Date.parse(betaRow.vip_expires_at) > nowMs,
+  );
+
+  let svipUnlockedAt = betaRow?.svip_unlocked_at || null;
+  if (registered && tasksCompleted && !svipUnlockedAt) {
+    svipUnlockedAt = nowIso();
+    await db
+      .prepare('UPDATE beta_svip_registrations SET svip_unlocked_at = ?, updated_at = ? WHERE user_id = ?')
+      .bind(svipUnlockedAt, svipUnlockedAt, user.id)
+      .run()
+      .catch(() => undefined);
+  }
+
+  const manualSvip = isVipUser(user, config.svipSet);
+  const manualVip = isVipUser(user, config.vipSet);
+  const svip = manualSvip || Boolean(svipUnlockedAt) || (registered && tasksCompleted);
+  const vip = svip || manualVip || betaVipActive || tasksCompleted;
+
+  return {
+    svip,
+    vip,
+    beta: {
+      registered,
+      xhsNickname: String(betaRow?.xhs_nickname || ''),
+      vipExpiresAt: betaRow?.vip_expires_at || null,
+      svipUnlockedAt,
+      hasLitCity,
+      hasGeneratedPlan,
+      hasAcceptedFriend,
+      completedCount,
+      totalTasks: 3,
+      tasksCompleted,
+      tier: svip ? 'svip' : vip ? 'vip' : 'normal',
+    },
+  };
+}
+
 async function readQuotaSnapshot(db, user, config) {
   const { dayKey, monthKey } = getBeijingPeriodKeys();
-  const svip = isVipUser(user, config.svipSet);
-  const vip = svip || isVipUser(user, config.vipSet);
-  const [userDailyRow, userMonthlyRow, siteDailyRow] = await Promise.all([
+  const [membership, userDailyRow, userMonthlyRow, siteDailyRow] = await Promise.all([
+    readMembershipProgress(db, user, config),
     db
       .prepare('SELECT tokens_used, requests_count FROM free_ai_usage_daily WHERE user_id = ? AND day_key = ?')
       .bind(user.id, dayKey)
@@ -182,6 +268,7 @@ async function readQuotaSnapshot(db, user, config) {
       .bind(SITE_BUCKET_ID, dayKey)
       .first(),
   ]);
+  const { svip, vip, beta } = membership;
 
   const dailyUsed = Number(userDailyRow?.tokens_used || 0);
   const monthlyUsed = Number(userMonthlyRow?.tokens_used || 0);
@@ -202,6 +289,7 @@ async function readQuotaSnapshot(db, user, config) {
     vip,
     vipMultiplier: svip ? 0 : (vip ? config.vipMultiplier : 1),
     vipUnlimited,
+    beta,
     dayKey,
     monthKey,
     daily: {
@@ -324,7 +412,7 @@ function sleep(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
-async function fetchWithTimeout(url, options, timeoutMs = 75000) {
+async function fetchWithTimeout(url, options, timeoutMs = 45000) {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
@@ -338,13 +426,22 @@ async function callUpstreamWithRetry(config, initialBody) {
   const endpoint = /\/chat\/completions$/i.test(config.baseUrl)
     ? config.baseUrl
     : `${config.baseUrl}/chat/completions`;
-  const delays = [0, 1200, 2400];
+  // 单次 45s、最多重试 1 次，总耗时预算控制在 85s 内，避免服务端耗时超过移动端/网关超时导致“服务端 200 但客户端早断”
+  const delays = [0, 1500];
+  const totalBudgetMs = 85000;
+  const startedAt = Date.now();
   let lastStatus = 502;
   let body = { ...initialBody };
   let retriedWithoutThinking = false;
 
   for (let attempt = 0; attempt < delays.length; attempt += 1) {
     if (delays[attempt] > 0) await sleep(delays[attempt]);
+    const remainingMs = totalBudgetMs - (Date.now() - startedAt);
+    if (remainingMs < 8000) {
+      lastStatus = 504;
+      break;
+    }
+    const perAttemptTimeoutMs = Math.min(45000, remainingMs);
     let resp;
     try {
       resp = await fetchWithTimeout(endpoint, {
@@ -354,7 +451,7 @@ async function callUpstreamWithRetry(config, initialBody) {
           'Content-Type': 'application/json',
         },
         body: JSON.stringify(body),
-      }, 75000);
+      }, perAttemptTimeoutMs);
     } catch {
       lastStatus = 504;
       continue;
@@ -450,6 +547,45 @@ export const onRequest = withApiHandler(async (context) => {
   // GET /api/free-ai/quota — 查询当前登录账号的免费体验 Token 额度
   if (method === 'GET' && segments[0] === 'quota' && segments.length === 1) {
     const auth = await requireAuth(db, request);
+    const quota = await readQuotaSnapshot(db, auth.user, config);
+    return jsonResponse(request, 200, { ok: true, quota });
+  }
+
+  // POST /api/free-ai/beta-register — 内测 SVIP 登记：确认已加群 + 填写小红书昵称 → 自动开通 1 个月 VIP（3 倍额度）
+  if (method === 'POST' && segments[0] === 'beta-register' && segments.length === 1) {
+    const auth = await requireAuth(db, request);
+    const body = await readJsonBody(request, 16 * 1024);
+    const joinedGroup = Boolean(body?.joinedGroup);
+    const xhsNickname = String(body?.xhsNickname || '').trim().slice(0, 40);
+    if (!joinedGroup) {
+      return errorResponse(request, 400, '请先确认点击「我已加入交流群」', 'BETA_JOIN_REQUIRED');
+    }
+    if (!xhsNickname) {
+      return errorResponse(request, 400, '请填写你的小红书昵称', 'BETA_NICKNAME_REQUIRED');
+    }
+
+    const now = nowIso();
+    const thirtyDaysLater = new Date(Date.now() + 30 * 24 * 60 * 60 * 1000).toISOString();
+    const existing = await db
+      .prepare('SELECT user_id, vip_expires_at, svip_unlocked_at FROM beta_svip_registrations WHERE user_id = ?')
+      .bind(auth.user.id)
+      .first();
+
+    if (existing) {
+      await db
+        .prepare('UPDATE beta_svip_registrations SET xhs_nickname = ?, joined_group = 1, updated_at = ? WHERE user_id = ?')
+        .bind(xhsNickname, now, auth.user.id)
+        .run();
+    } else {
+      await db
+        .prepare(`
+          INSERT INTO beta_svip_registrations (user_id, xhs_nickname, joined_group, vip_expires_at, svip_unlocked_at, created_at, updated_at)
+          VALUES (?, ?, 1, ?, NULL, ?, ?)
+        `)
+        .bind(auth.user.id, xhsNickname, thirtyDaysLater, now, now)
+        .run();
+    }
+
     const quota = await readQuotaSnapshot(db, auth.user, config);
     return jsonResponse(request, 200, { ok: true, quota });
   }

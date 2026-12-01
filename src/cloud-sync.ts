@@ -244,6 +244,10 @@ function sanitizeAiPlanForPush(plan: AiTravelPlan): AiTravelPlan {
       return rest;
     });
   }
+  // 云端仅同步最近 3 条撤销快照（后端另存 ai_plan_revisions），大幅降低单份攻略体积与弱网同步冲突
+  if (Array.isArray(clone.history) && clone.history.length > 3) {
+    clone.history = clone.history.slice(-3);
+  }
   if (Array.isArray(clone.history) && clone.history.length > 0 && utf8Bytes(JSON.stringify(clone)) > MAX_SINGLE_PLAN_BYTES) {
     while (clone.history.length > 0 && utf8Bytes(JSON.stringify(clone)) > MAX_SINGLE_PLAN_BYTES) {
       clone.history.shift();

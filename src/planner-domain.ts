@@ -598,7 +598,7 @@ export function revisePlanner(
     history: [
       ...plan.history,
       { version: plan.version, savedAt: now, reason, content: structuredClone(plan.content) },
-    ].slice(-30),
+    ].slice(-10),
   };
 }
 

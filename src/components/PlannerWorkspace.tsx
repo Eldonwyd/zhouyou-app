@@ -401,8 +401,12 @@ function PlacePhoto({
     controller.current?.abort();
     const currentRequest = new AbortController();
     controller.current = currentRequest;
-    // 浏览器兜底限时略长于服务端，覆盖最后的本地照片下载，防止断流后一直等待。
-    const signal = AbortSignal.any([currentRequest.signal, AbortSignal.timeout(70000)]);
+    // 浏览器兜底限时略长于服务端，覆盖最后的本地照片下载，防止断流后一直等待；使用兼容旧版 WebView 的定时器组合信号。
+    const combinedController = new AbortController();
+    const onCancelPhoto = () => combinedController.abort();
+    currentRequest.signal.addEventListener('abort', onCancelPhoto, { once: true });
+    const photoTimeoutId = window.setTimeout(() => combinedController.abort(), 70000);
+    const signal = combinedController.signal;
     setBusy(true);
     setElapsedSeconds(0);
     setQueued(false);
@@ -438,6 +442,8 @@ function PlacePhoto({
           : error instanceof Error ? error.message : '图片查询失败');
       }
     } finally {
+      window.clearTimeout(photoTimeoutId);
+      currentRequest.signal.removeEventListener('abort', onCancelPhoto);
       if (controller.current === currentRequest) { setBusy(false); setPhotoStage(''); }
     }
   }
@@ -1137,6 +1143,7 @@ export default function PlannerWorkspace(props: PlannerWorkspaceProps) {
     Array<{ days: number; title: string; reason: string }>
   >([]);
   const [busy, setBusy] = useState(false);
+  const [taskElapsedSeconds, setTaskElapsedSeconds] = useState(0);
   const [taskLocation, setTaskLocation] = useState<{ tab: PlannerTab; planId: string | null }>({ tab: 'itineraries', planId: null });
   const [stage, setStage] = useState('');
   const [error, setError] = useState('');
@@ -1483,8 +1490,8 @@ export default function PlannerWorkspace(props: PlannerWorkspaceProps) {
       }
       healthController?.abort();
       healthController = new AbortController();
-      const signal = AbortSignal.any([healthController.signal, AbortSignal.timeout(8000)]);
-      fetch(plannerApiUrl('health'), { signal })
+      const healthTimeoutId = window.setTimeout(() => healthController?.abort(), 8000);
+      fetch(plannerApiUrl('health'), { signal: healthController.signal })
         .then((response) => {
           if (!response.ok) throw new Error(`HTTP ${response.status}`);
           return response.json() as Promise<Partial<AiStatus>>;
@@ -1498,6 +1505,9 @@ export default function PlannerWorkspace(props: PlannerWorkspaceProps) {
           if (!active || healthController?.signal.aborted) return;
           setAiStatus(null);
           setAiBackendOffline(true);
+        })
+        .finally(() => {
+          window.clearTimeout(healthTimeoutId);
         });
     };
     probeHealth();
@@ -1537,18 +1547,35 @@ export default function PlannerWorkspace(props: PlannerWorkspaceProps) {
     const taskPlanId = tab === 'itineraries' && !creating ? activePlan?.id ?? null : null;
     setTaskLocation({ tab, planId: taskPlanId });
     setBusy(true);
+    setTaskElapsedSeconds(0);
     setError('');
     setStage('正在连接本地 AI 服务…');
     setLastTask(() => retry);
     const viewingTask = () => currentView.current.visible && currentView.current.tab === tab
       && (!taskPlanId || currentView.current.planId === taskPlanId);
+    const startedAt = Date.now();
+    const tickTimer = window.setInterval(() => {
+      if (controller.current === next) {
+        setTaskElapsedSeconds(Math.floor((Date.now() - startedAt) / 1000));
+      }
+    }, 1000);
+    let timedOut = false;
+    // 硬超时看门狗：即便移动端切后台/弱网断流导致底层 Promise 悬空，105 秒后也强制解锁 UI 并允许重试
+    const watchdogPromise = new Promise<never>((_, reject) => {
+      const watchdogId = window.setTimeout(() => {
+        timedOut = true;
+        next.abort();
+        reject(new Error('AI 思考超时（超过 105 秒未收到完整回复），已自动释放状态，请重试或缩小单次修改范围。'));
+      }, 105000);
+      next.signal.addEventListener('abort', () => window.clearTimeout(watchdogId), { once: true });
+    });
     try {
-      await operation(next.signal);
+      await Promise.race([operation(next.signal), watchdogPromise]);
       if (next.signal.aborted) return false;
       if (!viewingTask()) props.onNotice('AI 任务已完成，可回到发起任务的位置查看结果。');
       return true;
     } catch (failure) {
-      if (!next.signal.aborted) {
+      if (timedOut || !next.signal.aborted) {
         const rawMsg = failure instanceof Error ? failure.message : String(failure ?? '');
         if (rawMsg.includes(GUEST_TRIAL_EXHAUSTED_ERROR_TAG)) {
           const cleanMsg = rawMsg.replace(GUEST_TRIAL_EXHAUSTED_ERROR_TAG, '').trim();
@@ -1562,10 +1589,12 @@ export default function PlannerWorkspace(props: PlannerWorkspaceProps) {
       }
       return false;
     } finally {
+      window.clearInterval(tickTimer);
       if (controller.current === next) {
         controller.current = null;
         setBusy(false);
         setStage('');
+        setTaskElapsedSeconds(0);
       }
     }
   }
@@ -2747,7 +2776,11 @@ export default function PlannerWorkspace(props: PlannerWorkspaceProps) {
       {busy && createPortal(
         <div className="planner-status" role="status">
           <span className="planner-spinner" />
-          <span className="planner-status-text">{plannerShortStage(stage)}</span>
+          <span className="planner-status-text">
+            {plannerShortStage(stage)}
+            {taskElapsedSeconds > 0 ? ` · ${taskElapsedSeconds}s` : ''}
+            {taskElapsedSeconds >= 30 ? '（仍在处理，可等待或取消重试）' : ''}
+          </span>
           {awayFromTask && (
             <button className="secondary" type="button" onClick={() => {
               setTab(taskLocation.tab);

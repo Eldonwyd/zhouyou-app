@@ -164,55 +164,118 @@ async function openAuthPage(url: string): Promise<void> {
   }
 }
 
+/** 兼容旧版 Android WebView / Safari 的超时 + 外部取消信号组合器（避免依赖 AbortSignal.timeout/any）。 */
+function createAbortTimeout(timeoutMs: number, parentSignal?: AbortSignal): { signal: AbortSignal; cleanup: () => void } {
+  const controller = new AbortController();
+  let timer: ReturnType<typeof setTimeout> | null = null;
+  const onParentAbort = () => {
+    controller.abort(parentSignal?.reason ?? new DOMException('已取消', 'AbortError'));
+  };
+  if (parentSignal?.aborted) {
+    onParentAbort();
+  } else {
+    parentSignal?.addEventListener('abort', onParentAbort, { once: true });
+    timer = setTimeout(() => {
+      controller.abort(new Error('请求超时'));
+    }, Math.max(1000, timeoutMs));
+  }
+  const cleanup = () => {
+    if (timer !== null) {
+      clearTimeout(timer);
+      timer = null;
+    }
+    parentSignal?.removeEventListener('abort', onParentAbort);
+  };
+  return { signal: controller.signal, cleanup };
+}
+
+/** 为 Capacitor 原生桥接请求叠加 JS 侧硬超时与取消竞争，防止手机切后台/锁屏导致 Promise 悬空卡死。 */
+function raceWithAbort<T>(promise: Promise<T>, timeoutMs: number, parentSignal?: AbortSignal): Promise<T> {
+  if (parentSignal?.aborted) {
+    return Promise.reject(new DOMException('已取消', 'AbortError'));
+  }
+  return new Promise<T>((resolve, reject) => {
+    let settled = false;
+    const finish = (fn: () => void) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      parentSignal?.removeEventListener('abort', onAbort);
+      fn();
+    };
+    const onAbort = () => finish(() => reject(new DOMException('已取消', 'AbortError')));
+    const timer = setTimeout(() => {
+      finish(() => reject(new Error('timeout')));
+    }, Math.max(5000, timeoutMs + 5000));
+    parentSignal?.addEventListener('abort', onAbort, { once: true });
+    promise.then(
+      (value) => finish(() => resolve(value)),
+      (err) => finish(() => reject(err)),
+    );
+  });
+}
+
 async function transportHttpRequest(options: {
   url: string;
   method?: string;
   headers?: Record<string, string>;
   body?: string;
   timeoutMs?: number;
+  signal?: AbortSignal;
 }): Promise<NativeHttpResponse> {
+  const timeoutMs = options.timeoutMs ?? 90000;
   const bridge = getNativeBridge();
   if (bridge) {
-    return bridge.httpRequest(options);
+    const { signal, ...nativeOpts } = options;
+    return raceWithAbort(bridge.httpRequest(nativeOpts), timeoutMs, signal);
   }
-  const timeoutMs = options.timeoutMs ?? 90000;
   if (shouldUseEdgeProxy(options.url)) {
-    const proxyRes = await fetch(resolveAiProxyEndpoint(), {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
-      body: JSON.stringify({
-        url: options.url,
-        method: options.method || 'GET',
-        headers: options.headers || {},
-        body: options.body,
-        timeoutMs,
-      }),
-      signal: AbortSignal.timeout(timeoutMs + 5000),
-    });
-    const rawText = await proxyRes.text();
-    let parsed: { status?: number; body?: string; headers?: Record<string, string>; error?: string } | null = null;
+    const { signal, cleanup } = createAbortTimeout(timeoutMs + 5000, options.signal);
     try {
-      parsed = JSON.parse(rawText) as { status?: number; body?: string; headers?: Record<string, string>; error?: string };
-    } catch {
-      // non-json proxy response
+      const proxyRes = await fetch(resolveAiProxyEndpoint(), {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+        body: JSON.stringify({
+          url: options.url,
+          method: options.method || 'GET',
+          headers: options.headers || {},
+          body: options.body,
+          timeoutMs,
+        }),
+        signal,
+      });
+      const rawText = await proxyRes.text();
+      let parsed: { status?: number; body?: string; headers?: Record<string, string>; error?: string } | null = null;
+      try {
+        parsed = JSON.parse(rawText) as { status?: number; body?: string; headers?: Record<string, string>; error?: string };
+      } catch {
+        // non-json proxy response
+      }
+      if (!proxyRes.ok) {
+        throw new Error(parsed?.error || `边缘转发接口返回异常（HTTP ${proxyRes.status}）`);
+      }
+      return {
+        status: typeof parsed?.status === 'number' ? parsed.status : 502,
+        body: typeof parsed?.body === 'string' ? parsed.body : '',
+        headers: parsed?.headers,
+      };
+    } finally {
+      cleanup();
     }
-    if (!proxyRes.ok) {
-      throw new Error(parsed?.error || `边缘转发接口返回异常（HTTP ${proxyRes.status}）`);
-    }
-    return {
-      status: typeof parsed?.status === 'number' ? parsed.status : 502,
-      body: typeof parsed?.body === 'string' ? parsed.body : '',
-      headers: parsed?.headers,
-    };
   }
-  const resp = await fetch(options.url, {
-    method: options.method || 'GET',
-    headers: options.headers,
-    body: options.body,
-    signal: AbortSignal.timeout(timeoutMs),
-  });
-  const text = await resp.text();
-  return { status: resp.status, body: text };
+  const { signal, cleanup } = createAbortTimeout(timeoutMs, options.signal);
+  try {
+    const resp = await fetch(options.url, {
+      method: options.method || 'GET',
+      headers: options.headers,
+      body: options.body,
+      signal,
+    });
+    const text = await resp.text();
+    return { status: resp.status, body: text };
+  } finally {
+    cleanup();
+  }
 }
 
 /* ============================================================================
@@ -1554,10 +1617,11 @@ async function callMobileModel(
   userPrompt: string,
   {
     maxTokens = 4096,
-    timeoutMs = 120000,
+    timeoutMs = 95000,
     jsonMode = false,
     override,
-  }: { maxTokens?: number; timeoutMs?: number; jsonMode?: boolean; override?: MobileCallOverride } = {},
+    signal,
+  }: { maxTokens?: number; timeoutMs?: number; jsonMode?: boolean; override?: MobileCallOverride; signal?: AbortSignal } = {},
 ): Promise<{ text: string; latencyMs: number; model: string; provider: string; label: string; thinkingUsed: string }> {
   const status = buildMobileAiStatus();
   const store = loadStore();
@@ -1639,16 +1703,23 @@ async function callMobileModel(
     let rawBody = '';
     if (nativeBridge) {
       try {
-        const nativeResp = await nativeBridge.httpRequest({
-          url: freeUrl,
-          method: 'POST',
-          headers: freeHeaders,
-          body: freeBody,
+        const nativeResp = await raceWithAbort(
+          nativeBridge.httpRequest({
+            url: freeUrl,
+            method: 'POST',
+            headers: freeHeaders,
+            body: freeBody,
+            timeoutMs,
+          }),
           timeoutMs,
-        });
+          signal,
+        );
         statusCode = nativeResp.status;
         rawBody = nativeResp.body;
       } catch (err) {
+        if (signal?.aborted || (err instanceof Error && err.name === 'AbortError')) {
+          throw new DOMException('已取消', 'AbortError');
+        }
         const msg = err instanceof Error ? err.message : '';
         throw new Error(
           /timeout|timed out|abort/i.test(msg)
@@ -1657,25 +1728,27 @@ async function callMobileModel(
         );
       }
     } else {
-      const controller = new AbortController();
-      const timer = setTimeout(() => controller.abort(), timeoutMs);
+      const { signal: reqSignal, cleanup } = createAbortTimeout(timeoutMs, signal);
       try {
         const resp = await fetch(freeUrl, {
           method: 'POST',
           headers: freeHeaders,
           body: freeBody,
-          signal: controller.signal,
+          signal: reqSignal,
         });
         statusCode = resp.status;
         rawBody = await resp.text().catch(() => '');
       } catch (err) {
+        if (signal?.aborted) {
+          throw new DOMException('已取消', 'AbortError');
+        }
         const isAbort = err instanceof Error && (err.name === 'AbortError' || /abort|timeout/i.test(err.message));
         if (isAbort) {
           throw new Error('连接周游免费体验通道超时，请稍后重试，或点击「借用外部免费 AI 导入」');
         }
         throw new Error(`无法连接周游免费体验通道（${err instanceof Error ? err.message : '网络异常'}），请检查网络后重试，或点击「借用外部免费 AI 导入」`);
       } finally {
-        clearTimeout(timer);
+        cleanup();
       }
     }
     let data: {
@@ -1727,6 +1800,7 @@ async function callMobileModel(
         store: false,
       }),
       timeoutMs,
+      signal,
     });
     if (resp.status === 401 || resp.status === 403) {
       throw new Error('ChatGPT 登录已过期，请在 AI 设置中重新登录 ChatGPT');
@@ -1786,6 +1860,7 @@ async function callMobileModel(
         messages: [{ role: 'user', content: userPrompt }],
       }),
       timeoutMs,
+      signal,
     });
     if (resp.status === 401 || resp.status === 403) {
       throw new Error(`${providerLabel} 鉴权失败（HTTP ${resp.status}），请检查登录状态或 API Key`);
@@ -1828,6 +1903,7 @@ async function callMobileModel(
       },
       body: JSON.stringify(reqPayload),
       timeoutMs,
+      signal,
     });
     if (resp.status === 401 || resp.status === 403) {
       throw new Error(`${meta?.label || provider} API Key 无效或无权限（HTTP ${resp.status}）`);
@@ -2871,16 +2947,19 @@ async function fetchPublicText(url: string, timeoutMs = 8000, accept = 'applicat
       // 边缘代理不可用时回退直接 fetch（适用于支持 CORS 的接口）
     }
   }
+  const { signal: pubSignal, cleanup: cleanupPub } = createAbortTimeout(timeoutMs);
   try {
     const resp = await fetch(url, {
       method: 'GET',
       headers: { Accept: accept },
-      signal: AbortSignal.timeout(timeoutMs),
+      signal: pubSignal,
     });
     if (!resp.ok) return null;
     return await resp.text();
   } catch {
     return null;
+  } finally {
+    cleanupPub();
   }
 }
 
@@ -3837,7 +3916,7 @@ async function prefetchMobilePlanPhotos(content: PlannerContent, budgetMs = 4500
       activeGuestGenerationSessionId = `gs_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
     }
     try {
-      const res = await callMobileModel(sys, `旅行需求：\n${JSON.stringify(req)}`, { maxTokens: 6500, jsonMode: true });
+      const res = await callMobileModel(sys, `旅行需求：\n${JSON.stringify(req)}`, { maxTokens: 6500, jsonMode: true, signal });
       onProgress('整理路线、预算与实景配图…');
       const raw = extractJsonObject<Record<string, unknown>>(res.text);
       const content = normalizeMobilePlanContent(raw, req);
@@ -3860,7 +3939,7 @@ async function prefetchMobilePlanPhotos(content: PlannerContent, budgetMs = 4500
     const forceEdit = mode === 'edit' || mode === 'apply-suggestion';
     if (payload.activityGuide === true) {
       const sys = '你是周游地图专业旅行攻略助手。请直接输出清晰、实用、分段的中文攻略正文，使用【短标题】分段，不要输出 JSON，不要使用 ** 星号或 Markdown 井号。';
-      const res = await callMobileModel(sys, String(payload.message ?? ''), { maxTokens: 3000 });
+      const res = await callMobileModel(sys, String(payload.message ?? ''), { maxTokens: 3000, signal });
       return { action: 'answer', answer: res.text.trim(), baseVersion, scopeId } as unknown as T;
     }
     const plan = payload.plan as AiTravelPlan | undefined;
@@ -3875,54 +3954,50 @@ async function prefetchMobilePlanPhotos(content: PlannerContent, budgetMs = 4500
       return false;
     };
 
+    const sumCostsYuan = (costs: PlannerCost[] | undefined): number => {
+      if (!Array.isArray(costs) || costs.length === 0) return 0;
+      const cents = costs.reduce(
+        (sum, c) => sum + (Number(c.unitPriceCents) || 0) * (Number(c.quantity) || 1) * (Number(c.occurrences) || 1),
+        0,
+      );
+      return Math.round(cents / 100);
+    };
+
+    // 精简发给 AI 的当前行程上下文：费用压缩为整数 costYuan / nightlyCostYuan，去除 photoQuery/searchKeyword 等冗余字段，
+    // 将 6 天行程输入 token 减少约 50%，显著提升思考速度并降低截断/超时风险
     const compactPlanForChat = (c: PlannerContent) => ({
       title: c.title,
-      summary: c.summary,
-      cities: c.cities.map((x) => ({ name: x.name })),
+      summary: String(c.summary || '').slice(0, 140),
+      cities: c.cities.map((x) => x.name),
       days: c.days.map((d, idx) => ({
         dayIndex: idx + 1,
         date: d.date,
         title: d.title,
-        weather: d.weather,
-        activities: d.activities.map((a) => ({
-          id: a.id,
-          kind: a.kind,
-          period: a.period,
-          startTime: a.startTime,
-          endTime: a.endTime,
-          title: a.title,
-          city: a.city,
-          location: a.location,
-          ...(a.photoQuery ? { photoQuery: a.photoQuery } : {}),
-          description: a.description,
-          ...(a.transportMode ? { transportMode: a.transportMode } : {}),
-          ...(a.meal ? { meal: a.meal } : {}),
-          ...(a.locked ? { locked: true } : {}),
-          costs: a.costs.map((cost) => ({
-            id: cost.id,
-            label: cost.label,
-            category: cost.category,
-            unit: cost.unit,
-            unitPriceCents: cost.unitPriceCents,
-            quantity: cost.quantity,
-            occurrences: cost.occurrences,
-          })),
-        })),
+        ...(d.weather ? { weather: d.weather } : {}),
+        activities: d.activities.map((a) => {
+          const costYuan = sumCostsYuan(a.costs);
+          return {
+            id: a.id,
+            kind: a.kind,
+            period: a.period,
+            startTime: a.startTime,
+            endTime: a.endTime,
+            title: a.title,
+            city: a.city,
+            ...(a.location && a.location !== a.title ? { location: a.location } : {}),
+            ...(a.description ? { description: a.description.slice(0, 60) } : {}),
+            ...(a.transportMode ? { transportMode: a.transportMode } : {}),
+            ...(a.meal ? { meal: a.meal } : {}),
+            ...(a.locked ? { locked: true } : {}),
+            ...(costYuan > 0 ? { costYuan } : {}),
+          };
+        }),
         lodging: d.lodging
           ? {
               city: d.lodging.city,
               area: d.lodging.area,
-              searchKeyword: d.lodging.searchKeyword,
-              reason: d.lodging.reason,
-              costs: d.lodging.costs.map((cost) => ({
-                id: cost.id,
-                label: cost.label,
-                category: cost.category,
-                unit: cost.unit,
-                unitPriceCents: cost.unitPriceCents,
-                quantity: cost.quantity,
-                occurrences: cost.occurrences,
-              })),
+              ...(d.lodging.reason ? { reason: d.lodging.reason.slice(0, 40) } : {}),
+              ...(sumCostsYuan(d.lodging.costs) > 0 ? { nightlyCostYuan: sumCostsYuan(d.lodging.costs) } : {}),
             }
           : null,
       })),
@@ -4311,7 +4386,7 @@ async function prefetchMobilePlanPhotos(content: PlannerContent, budgetMs = 4500
       return null;
     };
 
-    const res = await callMobileModel(sys, userMsg, { maxTokens: 10000, jsonMode: true });
+    const res = await callMobileModel(sys, userMsg, { maxTokens: 10000, jsonMode: true, signal });
     try {
       const parsed = extractJsonObject<ChatRevisionJson>(res.text);
 
@@ -4347,7 +4422,7 @@ async function prefetchMobilePlanPhotos(content: PlannerContent, budgetMs = 4500
             '请立刻返回包含完整 patchDays（每一天必须有 dayIndex、date、title、至少2个真实 activities 及费用 costs、lodging）和同步 planSummary 的合法 JSON！',
           ].filter(Boolean).join('\n');
           try {
-            const retryRes = await callMobileModel(sys, retryMsg, { maxTokens: 10000, jsonMode: true });
+            const retryRes = await callMobileModel(sys, retryMsg, { maxTokens: 10000, jsonMode: true, signal });
             const retryParsed = extractJsonObject<ChatRevisionJson>(retryRes.text);
             const retryBuilt = tryBuildRevisionFromParsed(retryParsed, origContent);
             if (retryBuilt && retryBuilt.daysChanged) {
