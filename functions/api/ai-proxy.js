@@ -28,6 +28,7 @@ const ALLOWED_HOSTS = new Set([
   'commons.wikimedia.org',
   'baike.baidu.com',
   'cn.bing.com',
+  'www.bing.com',
   'photon.komoot.io',
   'nominatim.openstreetmap.org',
 ]);

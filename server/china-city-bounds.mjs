@@ -74,7 +74,7 @@ const TOURIST_COUNTY_TO_PREFECTURE = {
   库车: '阿克苏',
   茶卡: '海西',
   格尔木: '海西',
-  青海湖: '海南',
+  青海湖: '632500',
   延吉: '延边',
   长白山: '白山',
   漠河: '大兴安岭',
@@ -185,9 +185,11 @@ export function loadChinaCityBoundsIndex(mapsDir = defaultMapsDir) {
         const entry = { adcode, name, isNational, ...bounds };
         if (!byCode.has(adcode)) byCode.set(adcode, entry);
         const key = normalizeCityKey(name);
-        // 避免直辖市下属区县覆盖同名城市；优先保留非省级或直辖市主条目。
+        // 避免直辖市下属区县或跨省同名自治州（如青海海南藏族自治州 632500）覆盖省级条目（如海南省 460000）。
+        const existing = byName.get(key);
         const isDirectCity = /^(11|12|31|50|71|81|82)0000$/.test(adcode);
-        if (!byName.has(key) || (!isNational && byName.get(key).isNational && !isDirectCity)) {
+        const sameProvince = existing && existing.adcode.slice(0, 2) === adcode.slice(0, 2);
+        if (!existing || (!isNational && existing.isNational && !isDirectCity && sameProvince)) {
           byName.set(key, entry);
         }
       }
@@ -215,7 +217,11 @@ export async function lookupCityBounds(city, cityCode = '', mapsDir = defaultMap
       match = index.byName.get(key) ?? null;
       if (!match) {
         const mapped = TOURIST_COUNTY_TO_PREFECTURE[key];
-        if (mapped) match = index.byName.get(normalizeCityKey(mapped)) ?? null;
+        if (mapped) {
+          match = /^\d{6}$/.test(mapped)
+            ? (index.byCode.get(mapped) ?? null)
+            : (index.byName.get(normalizeCityKey(mapped)) ?? null);
+        }
       }
       if (!match && key.length >= 2) {
         for (const [candidateKey, entry] of index.byName.entries()) {

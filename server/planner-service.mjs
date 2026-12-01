@@ -704,7 +704,8 @@ export function createPlannerService({
         const url = new URL('https://baike.baidu.com/api/openapi/BaikeLemmaCardApi');
         url.search = new URLSearchParams({ scope: '103', format: 'json', appid: '379020', bk_key: keyword }).toString();
         const data = await requestJson(url, { headers: { 'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36' } }, signal, 5500);
-        const img = typeof data?.image === 'string' ? data.image : '';
+        const rawImg = typeof data?.image === 'string' ? data.image.trim() : '';
+        const img = rawImg.replace(/^http:\/\//i, 'https://');
         if (!img || !isPublicWebUrl(img)) return null;
         if (isWikiBiographyPage(data.title || '', data.desc || '', data.abstract || '')) return null;
         if (isUndesirablePhotoMeta(`${data.title || ''} ${data.desc || ''}`, img)) return null;
@@ -714,9 +715,14 @@ export function createPlannerService({
         if (w && h && h > w * 2.2) return null;
         if (checkCityConflict && shortCity) {
           const metaText = `${data.desc || ''} ${data.abstract || ''}`;
-          const explicitCities = [...metaText.matchAll(/([\u4e00-\u9fff]{2,5})市/g)].map((m) => m[1]);
-          if (explicitCities.length && !explicitCities.some((c) => c === shortCity || c.endsWith(shortCity) || shortCity.endsWith(c))) {
-            return null;
+          if (!metaText.includes(shortCity)) {
+            const nonCityWords = /(?:夜市|城市|都市|集市|菜市|闹市|门市|上市|超市|早市|花市|鱼市|海鲜市|市中心|市区|市集|市场|街市|古市|老市|鬼市|黑市)$/;
+            const explicitCities = [...metaText.matchAll(/(?:位于|地处|坐落于|属|在)([\u4e00-\u9fff]{2,5})市/g)]
+              .map((m) => m[1])
+              .filter((c) => c && !nonCityWords.test(`${c}市`));
+            if (explicitCities.length && !explicitCities.some((c) => c === shortCity || c.endsWith(shortCity) || shortCity.endsWith(c))) {
+              return null;
+            }
           }
         }
         const sourceUrl = (typeof data.url === 'string' ? data.url : '').replace(/^http:\/\//i, 'https://')
@@ -791,9 +797,19 @@ export function createPlannerService({
         if (saved) return saved;
       }
       progress('正在检索全网公开风景实景图');
-      const bingQuery = [shortCity && !placeName.includes(shortCity) ? shortCity : '', placeName, '风景 实景'].filter(Boolean).join(' ');
-      const bingSaved = await tryBing(bingQuery);
-      if (bingSaved) return bingSaved;
+      const bingQueries = [...new Set([
+        [shortCity && !placeName.includes(shortCity) ? shortCity : '', placeName, '风景 实景'].filter(Boolean).join(' '),
+        shortPlace && shortPlace.length >= 2 && shortPlace !== placeName
+          ? [shortCity && !shortPlace.includes(shortCity) ? shortCity : '', shortPlace, '风景 实景'].filter(Boolean).join(' ')
+          : '',
+        cleanLocation && cleanLocation.length >= 2 && cleanLocation !== placeName
+          ? [shortCity && !cleanLocation.includes(shortCity) ? shortCity : '', cleanLocation, '实景'].filter(Boolean).join(' ')
+          : '',
+      ].filter(Boolean))];
+      for (const bq of bingQueries) {
+        const bingSaved = await tryBing(bq);
+        if (bingSaved) return bingSaved;
+      }
       return null;
     }
 
