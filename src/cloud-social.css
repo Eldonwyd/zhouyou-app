@@ -6502,3 +6502,147 @@
 
 
 
+
+/* ==================== 手动创建行程与新增天数样式 ==================== */
+.planner-heading-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.planner-create-mode-tabs {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+  padding: 5px;
+  border-radius: 14px;
+  background: color-mix(in srgb, var(--line, #e5d4c6) 36%, var(--surface, #fff));
+  border: 1px solid var(--line, #e5d4c6);
+  margin-bottom: 16px;
+}
+.planner-create-mode-tab {
+  border: none;
+  background: transparent;
+  color: var(--muted, #766558);
+  padding: 9px 12px;
+  border-radius: 10px;
+  font-size: 13.5px;
+  font-weight: 700;
+  cursor: pointer;
+  transition: background-color 0.16s ease, color 0.16s ease, box-shadow 0.16s ease;
+}
+.planner-create-mode-tab.is-active {
+  background: var(--surface, #fff);
+  color: var(--style-accent, #c57d3b);
+  box-shadow: 0 3px 10px rgba(46, 36, 32, 0.08);
+}
+.planner-manual-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+}
+.planner-manual-span {
+  grid-column: 1 / -1;
+}
+.planner-manual-form label {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--ink, #2e2420);
+}
+.planner-manual-form input {
+  background: color-mix(in srgb, var(--surface, #fff) 88%, transparent);
+  border: 1px solid var(--line-strong, var(--line, #e5d4c6));
+  color: var(--ink, #2e2420);
+  border-radius: 11px;
+  min-height: 40px;
+  padding: 8px 12px;
+  font-size: 14px;
+}
+.planner-manual-days-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding: 10px 12px;
+  border-radius: 12px;
+  background: color-mix(in srgb, var(--style-accent, #c57d3b) 6%, var(--surface, #fff));
+  border: 1px solid color-mix(in srgb, var(--line-strong, #e2d3c4) 75%, transparent);
+}
+.planner-manual-days-bar > span {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--muted, #766558);
+}
+.planner-manual-day-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.planner-manual-day-chip {
+  border: 1px solid var(--line-strong, #dccab9);
+  background: var(--surface, #fff);
+  color: var(--ink, #2e2420);
+  padding: 5px 11px;
+  border-radius: 999px;
+  font-size: 12.5px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: all 0.15s ease;
+}
+.planner-manual-day-chip.is-active {
+  background: var(--style-accent, #c57d3b);
+  border-color: var(--style-accent, #c57d3b);
+  color: #fff;
+}
+.planner-manual-tip {
+  margin: 12px 0 14px;
+  font-size: 12.5px;
+  line-height: 1.5;
+  color: var(--muted, #766558);
+}
+.planner-add-day-bar {
+  margin-top: 4px;
+  display: flex;
+  justify-content: center;
+}
+.planner-add-day-btn {
+  width: 100%;
+  padding: 12px 16px;
+  border-radius: 14px;
+  border: 1.5px dashed color-mix(in srgb, var(--style-accent, #c57d3b) 48%, var(--line-strong, #d9c7b6));
+  background: color-mix(in srgb, var(--style-accent, #c57d3b) 6%, var(--surface, #fff));
+  color: var(--style-accent, #c57d3b);
+  font-size: 13.5px;
+  font-weight: 700;
+  cursor: pointer;
+  transition: background-color 0.15s ease, transform 0.15s ease;
+}
+.planner-add-day-btn:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--style-accent, #c57d3b) 12%, var(--surface, #fff));
+  transform: translateY(-1px);
+}
+.planner-add-day-btn:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+.planner-empty-actions {
+  margin-top: 14px;
+  display: flex;
+  justify-content: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+@media (max-width: 560px) {
+  .planner-heading-actions {
+    width: 100%;
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+  }
+  .planner-manual-grid {
+    grid-template-columns: 1fr;
+  }
+}

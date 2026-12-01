@@ -74,6 +74,7 @@ import {
   validatePlannerRequest,
   plannerSuggestions,
   resolvePlannerChoice,
+  plannerDayCount,
 } from '../planner-domain';
 import {
   collectMissingLegTransfers,
@@ -119,7 +120,7 @@ import {
   writeNotificationPrefs,
 } from '../notification-prefs';
 import { BUDGET_LABELS, type TripPlan } from '../types';
-import { createLocalId, currency, downloadBlob } from '../utils';
+import { createLocalId, currency, downloadBlob, localDay } from '../utils';
 import { useI18n } from '../i18n';
 import { isWebTourMode, type TourRestrictedFeature } from '../web-tour';
 import type { CloudSelfUser } from '../cloud-api';
@@ -278,14 +279,15 @@ function Sources({ ids, sources }: { ids?: string[]; sources?: PlannerSource[] }
   ) : null;
 }
 
-/** 自动配图最多 2 张同时查找：本地小红书工具实测可并发 2 个（约 15 秒一批），
- * 再多会让每张卡等更久，也更容易触发站点风控。手动“重新查找”不排队，立即开始。
- */
-const AUTO_PHOTO_PARALLEL = 2;
+/** 自动配图并发控制：手机/网页走公开高速图源可并发 4 张；桌面端走本地小红书工具维持并发 2 张，避免站点风控。 */
+function getAutoPhotoParallel(): number {
+  return isMobileNativeAiActive() ? 4 : 2;
+}
 let autoPhotoActive = 0;
 const autoPhotoWaiting: Array<() => Promise<void>> = [];
 function drainAutoPhotos() {
-  while (autoPhotoActive < AUTO_PHOTO_PARALLEL && autoPhotoWaiting.length) {
+  const limit = getAutoPhotoParallel();
+  while (autoPhotoActive < limit && autoPhotoWaiting.length) {
     const run = autoPhotoWaiting.shift()!;
     autoPhotoActive++;
     void run().catch(() => {}).finally(() => { autoPhotoActive--; drainAutoPhotos(); });
@@ -1087,6 +1089,9 @@ export default function PlannerWorkspace(props: PlannerWorkspaceProps) {
   }, [props.targetPlanId, props.aiPlans]);
   const [financeKey, setFinanceKey] = useState<string | null>(null);
   const [creating, setCreating] = useState(props.aiPlans.length === 0);
+  const [createMode, setCreateMode] = useState<'ai' | 'manual'>('ai');
+  const [manualTitle, setManualTitle] = useState('');
+  const [manualSummary, setManualSummary] = useState('');
   const creatingBeforeTourRef = useRef<boolean | null>(null);
   useEffect(() => {
     const onTourPlanner = (event: Event) => {
@@ -2054,6 +2059,202 @@ export default function PlannerWorkspace(props: PlannerWorkspaceProps) {
     setTab('itineraries');
     props.onNotice('已通过外部免费 AI 导入行程！现在可自由手动编辑、拉群协作、投票与记 AA 账。');
   }
+  async function createManualPlan(sourceReq: PlannerRequest = request) {
+    const destText = sourceReq.destination.trim();
+    if (!destText) {
+      setError('请先填写目的地城市（例如：南京 或 南京、扬州）');
+      return;
+    }
+    const rawNames = destText
+      .split(/[、,，/\s→>-]+/)
+      .map((s) => s.trim())
+      .filter(Boolean);
+    const cityNames = [...new Set(rawNames.length ? rawNames : [destText])].slice(0, 6);
+    const cities = cityNames.map((name) => {
+      const clean = name.replace(/[市省州区县]$/, '');
+      const fromMark = props.marks.find((m) => m.name.includes(clean) || clean.includes(m.name.replace(/[市省州区县]$/, '')));
+      if (fromMark && /^\d{6}$/.test(fromMark.id)) {
+        return {
+          code: fromMark.id,
+          provinceCode: /^\d{6}$/.test(fromMark.provinceCode) ? fromMark.provinceCode : `${fromMark.id.slice(0, 2)}0000`,
+          name,
+        };
+      }
+      const QUICK_ADCODES: Array<[string, string, string]> = [
+        ['北京', '110100', '110000'], ['天津', '120100', '120000'], ['上海', '310100', '310000'], ['重庆', '500100', '500000'],
+        ['南京', '320100', '320000'], ['苏州', '320500', '320000'], ['无锡', '320200', '320000'], ['扬州', '321000', '320000'],
+        ['淮安', '320800', '320000'], ['涟水', '320800', '320000'], ['杭州', '330100', '330000'], ['宁波', '330200', '330000'],
+        ['合肥', '340100', '340000'], ['黄山', '341000', '340000'], ['福州', '350100', '350000'], ['厦门', '350200', '350000'],
+        ['泉州', '350500', '350000'], ['南昌', '360100', '360000'], ['济南', '370100', '370000'], ['青岛', '370200', '370000'],
+        ['郑州', '410100', '410000'], ['洛阳', '410300', '410000'], ['武汉', '420100', '420000'], ['宜昌', '420500', '420000'],
+        ['长沙', '430100', '430000'], ['张家界', '430800', '430000'], ['广州', '440100', '440000'], ['深圳', '440300', '440000'],
+        ['珠海', '440400', '440000'], ['南宁', '450100', '450000'], ['桂林', '450300', '450000'], ['海口', '460100', '460000'],
+        ['三亚', '460200', '460000'], ['成都', '510100', '510000'], ['贵阳', '520100', '520000'], ['昆明', '530100', '530000'],
+        ['大理', '532900', '530000'], ['丽江', '530700', '530000'], ['拉萨', '540100', '540000'], ['西安', '610100', '610000'],
+        ['兰州', '620100', '620000'], ['西宁', '630100', '630000'], ['银川', '640100', '640000'], ['乌鲁木齐', '650100', '650000'],
+        ['沈阳', '210100', '210000'], ['大连', '210200', '210000'], ['长春', '220100', '220000'], ['哈尔滨', '230100', '230000'],
+        ['石家庄', '130100', '130000'], ['太原', '140100', '140000'], ['呼和浩特', '150100', '150000'],
+      ];
+      const hit = QUICK_ADCODES.find(([k]) => clean.includes(k) || k.includes(clean));
+      return hit
+        ? { code: hit[1], provinceCode: hit[2], name }
+        : { code: '110100', provinceCode: '110000', name };
+    });
+    const startDate = sourceReq.startDate || localDay(new Date());
+    const dayCount = Math.max(
+      1,
+      Math.min(
+        21,
+        sourceReq.endDate
+          ? plannerDayCount(startDate, sourceReq.endDate)
+          : (sourceReq.days || 3),
+      ),
+    );
+    const endDate = addPlannerDays(startDate, dayCount - 1);
+    const normalizedReq: PlannerRequest = {
+      ...sourceReq,
+      destination: destText,
+      startDate,
+      endDate,
+      days: dayCount,
+      people: Math.max(1, Number(sourceReq.people) || 1),
+    };
+    const primaryCity = cities[0]?.name || destText;
+    const title = manualTitle.trim() || `${cityNames.slice(0, 2).join(' · ')} ${dayCount}日自由行`;
+    const summary = manualSummary.trim() || `手动创建的 ${dayCount} 天行程，可自由添加每日景点、餐饮、交通与住宿安排。`;
+    const days = Array.from({ length: dayCount }, (_, idx) => {
+      const date = addPlannerDays(startDate, idx);
+      const cityForDay = cities[Math.min(idx, cities.length - 1)]?.name || primaryCity;
+      return {
+        date,
+        title: `第 ${idx + 1} 天 · ${cityForDay}`,
+        weather: '待查天气',
+        lodging: null,
+        activities: [
+          {
+            id: createLocalId(),
+            kind: 'rest' as const,
+            period: 'morning' as const,
+            startTime: '09:00',
+            endTime: '11:30',
+            title: '自由安排（点击编辑）',
+            city: cityForDay,
+            location: cityForDay,
+            description: '点击右侧「编辑」可修改景点/餐厅/交通与时间，或点下方「＋ 添加活动／休息」继续排程。',
+            transportMode: '',
+            meal: null,
+            locked: false,
+            photo: null,
+            sourceIds: [],
+            costs: [],
+            fromActivityId: null,
+            toActivityId: null,
+          },
+        ],
+      };
+    });
+
+    const content: PlannerContent = {
+      title,
+      summary,
+      request: normalizedReq,
+      cities,
+      constraints: [],
+      warnings: [],
+      sources: [],
+      alternatives: [],
+      days,
+    };
+
+    try {
+      validatePlannerContent(content);
+      const now = new Date().toISOString();
+      let plan: AiTravelPlan = {
+        id: createLocalId(),
+        version: 1,
+        contentVersion: 1,
+        createdAt: now,
+        updatedAt: now,
+        linkedTripId: null,
+        linkedSnapshot: null,
+        content,
+        messages: [],
+        history: [],
+      };
+      for (const booking of draftBookings) {
+        const inRange = isTransportBooking(booking) || booking.kind === 'hotel'
+          || plan.content.days.some((day) => day.date === booking.date);
+        plan = applyBookingToPlan(plan, booking, { updatePlan: inRange });
+      }
+      if (draftBookings.length) {
+        plan = { ...plan, version: 1, contentVersion: 1, history: [] };
+        validatePlannerContent(plan.content);
+      }
+      await props.onSaveAi(plan, null);
+      setDraftBookings([]);
+      setManualTitle('');
+      setManualSummary('');
+      setActiveId(plan.id);
+      setCreating(false);
+      setDurations([]);
+      setError('');
+      setTab('itineraries');
+      props.onNotice('已手动创建行程！点每天的「＋ 添加活动／休息」即可自由安排日程。');
+    } catch (failure) {
+      report(failure);
+    }
+  }
+  async function addManualDay() {
+    if (!activePlan || busy) return;
+    const content = structuredClone(activePlan.content);
+    const nextIdx = content.days.length;
+    if (nextIdx >= 21) {
+      props.onError('单次行程最多支持 21 天');
+      return;
+    }
+    const nextDate = addPlannerDays(content.request.startDate, nextIdx);
+    const fallbackCity = content.days.at(-1)?.activities[0]?.city || content.cities[0]?.name || content.request.destination || '目的地';
+    content.days.push({
+      date: nextDate,
+      title: `第 ${nextIdx + 1} 天 · ${fallbackCity}`,
+      weather: '待查天气',
+      lodging: null,
+      activities: [
+        {
+          id: createLocalId(),
+          kind: 'rest',
+          period: 'morning',
+          startTime: '09:00',
+          endTime: '11:30',
+          title: '自由安排（点击编辑）',
+          city: fallbackCity,
+          location: fallbackCity,
+          description: '点击编辑修改地点与时间，或点下方「＋ 添加活动／休息」补充安排。',
+          transportMode: '',
+          meal: null,
+          locked: false,
+          photo: null,
+          sourceIds: [],
+          costs: [],
+          fromActivityId: null,
+          toActivityId: null,
+        },
+      ],
+    });
+    content.request = {
+      ...content.request,
+      days: content.days.length,
+      endDate: nextDate,
+    };
+    try {
+      validatePlannerContent(content);
+      if (await commit(content, `手动增加第 ${nextIdx + 1} 天`)) {
+        props.onNotice(`已新增第 ${nextIdx + 1} 天（${nextDate}）`);
+      }
+    } catch (failure) {
+      report(failure);
+    }
+  }
   async function saveActivity(activity: PlannerActivity) {
     if (!editing || !activePlan) return;
     const content = structuredClone(activePlan.content);
@@ -2813,18 +3014,40 @@ export default function PlannerWorkspace(props: PlannerWorkspaceProps) {
               <h1>{t('我的旅行计划', 'My Travel Plans')}</h1>
               <p>{t('先规划，再出发。随时问，明确要求才修改。', 'Plan first, travel smoothly. Ask anytime and revise on your terms.')}</p>
             </div>
-            <button
-              className="primary"
-              disabled={busy}
-              onClick={() => {
-                setCreating(true);
-                setDurations([]);
-                setDraftBookings([]);
-                setRequest(freshPlannerRequest('', props.preferences?.base ?? ''));
-              }}
-            >
-              {t('＋ 新建 AI 计划', '+ New AI Plan')}
-            </button>
+            <div className="planner-heading-actions">
+              <button
+                type="button"
+                className="secondary"
+                disabled={busy}
+                onClick={() => {
+                  setCreateMode('manual');
+                  setCreating(true);
+                  setDurations([]);
+                  setDraftBookings([]);
+                  setManualTitle('');
+                  setManualSummary('');
+                  setError('');
+                  setRequest(freshPlannerRequest('', props.preferences?.base ?? ''));
+                }}
+              >
+                {t('✎ 手动创建行程', '✎ Manual Plan')}
+              </button>
+              <button
+                type="button"
+                className="primary"
+                disabled={busy}
+                onClick={() => {
+                  setCreateMode('ai');
+                  setCreating(true);
+                  setDurations([]);
+                  setDraftBookings([]);
+                  setError('');
+                  setRequest(freshPlannerRequest('', props.preferences?.base ?? ''));
+                }}
+              >
+                {t('＋ 新建 AI 计划', '+ New AI Plan')}
+              </button>
+            </div>
           </div>
           {props.aiPlans.length > 0 && (() => {
             const selectPlan = (planId: string) => {
@@ -2880,7 +3103,7 @@ export default function PlannerWorkspace(props: PlannerWorkspaceProps) {
           {creating ? (
             <section className="card planner-create">
               <div className="card-heading">
-                <h2>这次想怎么玩</h2>
+                <h2>{createMode === 'manual' ? t('手动创建我的行程', 'Create Manual Itinerary') : t('这次想怎么玩', 'Plan Your Trip')}</h2>
                 {activePlan && (
                   <button
                     type="button"
@@ -2892,6 +3115,133 @@ export default function PlannerWorkspace(props: PlannerWorkspaceProps) {
                   </button>
                 )}
               </div>
+
+              <div className="planner-create-mode-tabs" role="tablist" aria-label={t('创建方式', 'Creation mode')}>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={createMode === 'ai'}
+                  className={`planner-create-mode-tab${createMode === 'ai' ? ' is-active' : ''}`}
+                  disabled={busy}
+                  onClick={() => { setCreateMode('ai'); setError(''); }}
+                >
+                  <span>✦ {t('AI 智能规划', 'AI Planner')}</span>
+                </button>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={createMode === 'manual'}
+                  className={`planner-create-mode-tab${createMode === 'manual' ? ' is-active' : ''}`}
+                  disabled={busy}
+                  onClick={() => { setCreateMode('manual'); setError(''); }}
+                >
+                  <span>✎ {t('手动自由规划（免 AI）', 'Manual Planner')}</span>
+                </button>
+              </div>
+
+              {createMode === 'manual' ? (
+                <form
+                  className="planner-manual-form"
+                  onSubmit={(event: FormEvent) => {
+                    event.preventDefault();
+                    void createManualPlan(request);
+                  }}
+                >
+                  <fieldset disabled={busy}>
+                    <div className="planner-manual-grid">
+                      <label className="planner-manual-span">
+                        {t('目的地城市（必填，多城可用顿号或空格分隔）', 'Destination City (required)')}
+                        <input
+                          value={request.destination}
+                          placeholder={t('例如：南京 或 南京、扬州', 'e.g. Nanjing or Nanjing, Suzhou')}
+                          onChange={(event) => {
+                            setRequest({ ...request, destination: event.target.value });
+                            setError('');
+                          }}
+                        />
+                      </label>
+                      <label className="planner-manual-span">
+                        {t('行程名称（选填，留空自动生成）', 'Trip Title (optional)')}
+                        <input
+                          value={manualTitle}
+                          placeholder={t('例如：五一南京慢游 3 日行', 'e.g. Nanjing 3-Day Getaway')}
+                          onChange={(event) => setManualTitle(event.target.value)}
+                        />
+                      </label>
+                      <label>
+                        {t('出发日期', 'Start Date')}
+                        <ThemedDatePicker
+                          value={request.startDate}
+                          title={t('选择出发日期', 'Select Start Date')}
+                          onChange={(val) => setRequest(updatePlannerDates(request, { startDate: val }))}
+                        />
+                      </label>
+                      <label>
+                        {t('结束日期', 'End Date')}
+                        <ThemedDatePicker
+                          value={request.endDate || addPlannerDays(request.startDate, Math.max(0, (request.days || 3) - 1))}
+                          title={t('选择结束日期', 'Select End Date')}
+                          onChange={(val) => setRequest(updatePlannerDates(request, { endDate: val }))}
+                        />
+                      </label>
+                      <div className="planner-manual-span planner-manual-days-bar">
+                        <span>{t('快捷选天数', 'Quick Days')}</span>
+                        <div className="planner-manual-day-chips">
+                          {[1, 2, 3, 4, 5, 7].map((d) => {
+                            const currentDays = request.endDate
+                              ? plannerDayCount(request.startDate, request.endDate)
+                              : (request.days || 3);
+                            return (
+                              <button
+                                key={d}
+                                type="button"
+                                className={`planner-manual-day-chip${currentDays === d ? ' is-active' : ''}`}
+                                onClick={() => setRequest(updatePlannerDates(request, { days: d }))}
+                              >
+                                {d}{t('天', 'd')}
+                              </button>
+                            );
+                          })}
+                        </div>
+                      </div>
+                      <label>
+                        {t('出行人数', 'Travelers')}
+                        <input
+                          type="number"
+                          min={1}
+                          max={20}
+                          value={request.people}
+                          onChange={(event) => setRequest({ ...request, people: Math.max(1, Math.min(20, Number(event.target.value) || 1)) })}
+                        />
+                      </label>
+                      <label>
+                        {t('出发地（选填）', 'Origin (optional)')}
+                        <input
+                          value={request.base}
+                          placeholder={t('例如：上海 / 宜昌', 'e.g. Shanghai')}
+                          onChange={(event) => setRequest({ ...request, base: event.target.value })}
+                        />
+                      </label>
+                      <label className="planner-manual-span">
+                        {t('行程简介 / 备注（选填）', 'Summary / Note (optional)')}
+                        <input
+                          value={manualSummary}
+                          placeholder={t('例如：主打美食打卡与博物馆，每天睡到自然醒', 'Optional summary or trip notes')}
+                          onChange={(event) => setManualSummary(event.target.value)}
+                        />
+                      </label>
+                    </div>
+                    <p className="planner-manual-tip">
+                      {t('无需配置 AI 即可立刻建好空白日程框架，创建后可随时在每天自由添加景点、餐饮、交通、住宿或导入车票。', 'No AI required. Creates a clean day-by-day itinerary you can freely edit, add activities to, or import tickets into.')}
+                    </p>
+                    <div className="planner-create-actions">
+                      <button type="submit" className="primary" disabled={busy || !request.destination.trim()}>
+                        ✎ {t('立即创建手动行程', 'Create Manual Itinerary')}
+                      </button>
+                    </div>
+                  </fieldset>
+                </form>
+              ) : (
               <form
                 onSubmit={(event: FormEvent) => {
                   event.preventDefault();
@@ -3013,9 +3363,25 @@ export default function PlannerWorkspace(props: PlannerWorkspaceProps) {
                         ✨ 借用外部免费 AI 生成（0 成本）
                       </button>
                     )}
+                    <button
+                      type="button"
+                      className="secondary"
+                      disabled={busy}
+                      onClick={() => {
+                        if (request.destination.trim()) {
+                          void createManualPlan(request);
+                        } else {
+                          setCreateMode('manual');
+                          setError('');
+                        }
+                      }}
+                    >
+                      ✎ 直接手动创建空白行程
+                    </button>
                   </div>
                 </fieldset>
               </form>
+              )}
               {durations.length > 0 && (
                 <div className="planner-duration-options">
                   <h3>选一种时长，再展开完整行程</h3>
@@ -4038,6 +4404,16 @@ export default function PlannerWorkspace(props: PlannerWorkspaceProps) {
                     </section>
                     );
                   })}
+                  <div className="planner-add-day-bar">
+                    <button
+                      type="button"
+                      className="planner-add-day-btn"
+                      disabled={busy || activePlan.content.days.length >= 21}
+                      onClick={() => void addManualDay()}
+                    >
+                      ＋ 手动增加一天（第 {activePlan.content.days.length + 1} 天）
+                    </button>
+                  </div>
                 </div>
                 <aside className="planner-sidebar">
                   <section className="card planner-live-budget">
@@ -4285,7 +4661,41 @@ export default function PlannerWorkspace(props: PlannerWorkspaceProps) {
               </div>
             </>
           ) : (
-            <div className="empty-state">新建一个计划，开始安排下一段旅程。</div>
+            <div className="empty-state">
+              <p>{t('新建一个计划，开始安排下一段旅程。', 'Create a plan to start organizing your next trip.')}</p>
+              <div className="planner-empty-actions">
+                <button
+                  type="button"
+                  className="secondary"
+                  disabled={busy}
+                  onClick={() => {
+                    setCreateMode('manual');
+                    setCreating(true);
+                    setDurations([]);
+                    setDraftBookings([]);
+                    setError('');
+                    setRequest(freshPlannerRequest('', props.preferences?.base ?? ''));
+                  }}
+                >
+                  ✎ {t('手动创建行程', 'Create Manual Plan')}
+                </button>
+                <button
+                  type="button"
+                  className="primary"
+                  disabled={busy}
+                  onClick={() => {
+                    setCreateMode('ai');
+                    setCreating(true);
+                    setDurations([]);
+                    setDraftBookings([]);
+                    setError('');
+                    setRequest(freshPlannerRequest('', props.preferences?.base ?? ''));
+                  }}
+                >
+                  ＋ {t('新建 AI 计划', 'New AI Plan')}
+                </button>
+              </div>
+            </div>
           )}
         </div>
       )}
