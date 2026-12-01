@@ -1952,3 +1952,63 @@
     flex: 1;
   }
 }
+
+/* 每日行程模块标题栏 */
+.planner-itinerary-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 6px 4px 10px;
+  margin-top: 6px;
+  border-bottom: 1.5px solid var(--line, rgba(120, 96, 70, 0.18));
+}
+.planner-itinerary-header-main {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  min-width: 0;
+  flex-wrap: wrap;
+}
+.planner-itinerary-title {
+  margin: 0;
+  font-size: 16px;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+  color: var(--ink);
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+}
+.planner-itinerary-title::before {
+  content: '';
+  width: 4px;
+  height: 15px;
+  border-radius: 999px;
+  background: var(--accent, #8b5e34);
+  flex: 0 0 auto;
+}
+.planner-itinerary-count {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--muted);
+  background: var(--surface-2, rgba(139, 94, 52, 0.08));
+  padding: 2px 9px;
+  border-radius: 999px;
+}
+.planner-itinerary-toggle-all {
+  appearance: none;
+  border: 1px solid var(--line, rgba(120, 96, 70, 0.22));
+  background: var(--surface, #fff);
+  color: var(--ink-2, var(--ink));
+  font-size: 12px;
+  font-weight: 600;
+  padding: 4px 11px;
+  border-radius: 999px;
+  cursor: pointer;
+  flex: 0 0 auto;
+  transition: background 0.15s ease, border-color 0.15s ease;
+}
+.planner-itinerary-toggle-all:hover {
+  background: var(--surface-2, rgba(139, 94, 52, 0.08));
+}

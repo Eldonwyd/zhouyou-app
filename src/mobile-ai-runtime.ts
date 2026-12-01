@@ -14,6 +14,7 @@ import {
   validatePlannerContent,
 } from './planner-domain';
 import { plannerPhotoCityName, plannerPhotoPlaceName } from './planner-photo';
+import { loadProvinceMap } from './map-data';
 import type {
   AiTravelPlan,
   DestinationRecommendation,
@@ -1554,8 +1555,9 @@ async function callMobileModel(
   {
     maxTokens = 4096,
     timeoutMs = 120000,
+    jsonMode = false,
     override,
-  }: { maxTokens?: number; timeoutMs?: number; override?: MobileCallOverride } = {},
+  }: { maxTokens?: number; timeoutMs?: number; jsonMode?: boolean; override?: MobileCallOverride } = {},
 ): Promise<{ text: string; latencyMs: number; model: string; provider: string; label: string; thinkingUsed: string }> {
   const status = buildMobileAiStatus();
   const store = loadStore();
@@ -1629,6 +1631,7 @@ async function callMobileModel(
         { role: 'user', content: userPrompt },
       ],
       maxTokens,
+      ...(jsonMode ? { jsonMode: true } : {}),
       ...(isGuest ? { guestSessionId: activeGuestGenerationSessionId, guestAction: 'generate' } : {}),
     });
     const nativeBridge = getNativeBridge();
@@ -1806,6 +1809,16 @@ async function callMobileModel(
     const base = ((override?.baseUrl || '').trim() || cfg?.baseUrl || meta?.baseUrl || '').replace(/\/+$/, '');
     if (!base) throw new Error('请填写有效的接口地址（Base URL）');
     const url = /\/chat\/completions$/i.test(base) ? base : `${base}/chat/completions`;
+    const supportsJsonObject = ['openai', 'deepseek', 'zhipu', 'qwen', 'moonshot', 'doubao'].includes(provider);
+    const reqPayload: Record<string, unknown> = {
+      model: modelId,
+      max_tokens: maxTokens,
+      messages: [
+        { role: 'system', content: systemPrompt },
+        { role: 'user', content: userPrompt },
+      ],
+      ...(jsonMode && supportsJsonObject ? { response_format: { type: 'json_object' } } : {}),
+    };
     const resp = await transportHttpRequest({
       url,
       method: 'POST',
@@ -1813,14 +1826,7 @@ async function callMobileModel(
         Authorization: `Bearer ${apiKey}`,
         'Content-Type': 'application/json',
       },
-      body: JSON.stringify({
-        model: modelId,
-        max_tokens: maxTokens,
-        messages: [
-          { role: 'system', content: systemPrompt },
-          { role: 'user', content: userPrompt },
-        ],
-      }),
+      body: JSON.stringify(reqPayload),
       timeoutMs,
     });
     if (resp.status === 401 || resp.status === 403) {
@@ -2896,7 +2902,23 @@ async function searchMobilePlacePhoto(
   city: string,
   title: string,
   location = '',
+  options: { forceRefresh?: boolean; excludeUrl?: string } = {},
 ): Promise<{ url: string; sourceUrl: string; attribution: string } | null> {
+  const forceRefresh = Boolean(options.forceRefresh);
+  const excludeUrl = String(options.excludeUrl || '').trim();
+  const isExcluded = (u: string) => Boolean(excludeUrl && u && u.trim() === excludeUrl);
+  let fallbackExcluded: { url: string; sourceUrl: string; attribution: string } | null = null;
+  const acceptOrDefer = (
+    candidate: { url: string; sourceUrl: string; attribution: string } | null,
+  ): { url: string; sourceUrl: string; attribution: string } | null => {
+    if (!candidate) return null;
+    if (isExcluded(candidate.url)) {
+      if (!fallbackExcluded) fallbackExcluded = candidate;
+      return null;
+    }
+    return candidate;
+  };
+
   const normalizedPlace = plannerPhotoPlaceName(title);
   const cleanTitle = normalizedPlace.replace(/[·•｜|].*$/, '').replace(/（.*?）|\(.*?\)/g, '').trim() || title.trim();
   const shortTitle = cleanTitle
@@ -3028,7 +3050,7 @@ async function searchMobilePlacePhoto(
           const turl = String(parsed.turl || '').replace(/^http:\/\//i, 'https://');
           const purl = String(parsed.purl || '');
           const bestUrl = turl.startsWith('https://') ? turl : (murl.startsWith('https://') ? murl : '');
-          if (!bestUrl) continue;
+          if (!bestUrl || isExcluded(bestUrl)) continue;
           if (isBadImage(murl || bestUrl, t)) continue;
           if (/地图|路线图|导览图|平面图|攻略图|手绘|票价|时刻表|二维码|微信|小红书封面/i.test(t)) continue;
           const score = scoreScenery(t) + (turl.startsWith('https://') ? 15 : 0);
@@ -3037,14 +3059,25 @@ async function searchMobilePlacePhoto(
           // skip malformed item
         }
       }
+      // 兼容移动端 / 精简版必应 HTML：直接提取必应官方 HTTPS 缩略图 CDN 链接
+      if (!items.length) {
+        const seenTse = new Set<string>();
+        for (const match of html.matchAll(/https:\/\/tse\d*\.mm\.bing\.net\/th\?[^"'\s<>\\]+/g)) {
+          const tseUrl = match[0].replace(/&amp;/g, '&');
+          if (!tseUrl || seenTse.has(tseUrl) || isExcluded(tseUrl)) continue;
+          seenTse.add(tseUrl);
+          items.push({ t: keyword, murl: tseUrl, turl: tseUrl, purl: '', score: 10 });
+          if (items.length >= 8) break;
+        }
+      }
       items.sort((a, b) => b.score - a.score);
       return items[0] ?? null;
     };
 
     const hosts = ['cn.bing.com', 'www.bing.com'];
     for (const host of hosts) {
-      const bingUrl = `https://${host}/images/async?q=${encodeURIComponent(keyword)}&first=0&count=12&mmasync=1`;
-      const html = await fetchPublicText(bingUrl, 6500, 'text/html');
+      const bingUrl = `https://${host}/images/async?q=${encodeURIComponent(keyword)}&first=${forceRefresh ? 2 : 0}&count=16&mmasync=1`;
+      const html = await fetchPublicText(bingUrl, 7000, 'text/html');
       if (!html) continue;
       const chosen = parseBingHtml(html);
       if (!chosen) continue;
@@ -3069,7 +3102,7 @@ async function searchMobilePlacePhoto(
     ...(cleanCity ? placeCandidates.filter((p) => !p.includes(cleanCity)).map((p) => `${cleanCity}${p}`) : []),
   ])].slice(0, 4);
   for (const kw of baikeKeywords) {
-    const found = await searchBaike(kw, true);
+    const found = acceptOrDefer(await searchBaike(kw, true));
     if (found) return found;
   }
 
@@ -3082,9 +3115,11 @@ async function searchMobilePlacePhoto(
     cleanLocation && cleanLocation.length >= 2 && cleanLocation !== cleanTitle
       ? [cleanCity && !cleanLocation.includes(cleanCity) ? cleanCity : '', cleanLocation, '实景'].filter(Boolean).join(' ')
       : '',
+    cleanTitle ? `${cleanTitle} 旅游` : '',
+    shortTitle && shortTitle.length >= 2 ? shortTitle : '',
   ].filter(Boolean))];
   for (const bq of bingQueries) {
-    const bingFound = await searchBingImages(bq);
+    const bingFound = acceptOrDefer(await searchBingImages(bq));
     if (bingFound) return bingFound;
   }
 
@@ -3110,18 +3145,19 @@ async function searchMobilePlacePhoto(
     for (const p of pages) {
       const img = p.thumbnail?.source || p.original?.source || '';
       if (!img || !img.startsWith('https://')) continue;
-      if (!matchesPlace(p.title || '')) continue;
+      if (!forceRefresh && !matchesPlace(p.title || '')) continue;
       if (isBiography(p.title, p.description, p.extract)) continue;
       if (isBadImage(img, `${p.title || ''} ${p.description || ''}`)) continue;
       const w = Number(p.thumbnail?.width || 0);
       const h = Number(p.thumbnail?.height || 0);
       if (w && w < 220) continue;
       if (w && h && h > w * 2.2) continue;
-      return {
+      const accepted = acceptOrDefer({
         url: img,
         sourceUrl: p.fullurl || `https://zh.wikipedia.org/wiki/${encodeURIComponent(p.title || q)}`,
         attribution: `维基百科 · ${p.title || q}`,
-      };
+      });
+      if (accepted) return accepted;
     }
   }
 
@@ -3168,28 +3204,30 @@ async function searchMobilePlacePhoto(
     for (const { info, artist, evidence } of ranked) {
       const img = info?.thumburl || info?.url || '';
       if (!img || !img.startsWith('https://')) continue;
-      if (!matchesPlace(evidence)) continue;
+      if (!forceRefresh && !matchesPlace(evidence)) continue;
       if (isBadImage(img, `${evidence} ${artist}`)) continue;
       if (info?.width && info?.height && info.height > info.width * 2.2) continue;
-      return {
+      const accepted = acceptOrDefer({
         url: img,
         sourceUrl: info?.descriptionurl || img,
         attribution: 'Wikimedia Commons 实景图',
-      };
+      });
+      if (accepted) return accepted;
     }
   }
 
-  // 5) 最终保底：放宽为城市风景实景图（百度百科 → 必应 → 中文维基百科），确保每张景点卡片都能展示真实实景参考
-  if (cleanCity) {
-    const cityBaike = await searchBaike(cleanCity, false);
+  // 5) 最终保底：放宽为城市风景实景图（百度百科 → 必应 → 中文维基百科 → 必应景点名兜底），确保重新查找一定能找到实景图
+  const fallbackTargets = [...new Set([cleanCity, shortTitle, cleanTitle].filter((s) => s && s.length >= 2))];
+  for (const target of fallbackTargets) {
+    const cityBaike = acceptOrDefer(await searchBaike(target, false));
     if (cityBaike) {
-      return { ...cityBaike, attribution: `${cleanCity} 城市实景参考 · 百度百科` };
+      return { ...cityBaike, attribution: target === cleanCity ? `${cleanCity} 城市实景参考 · 百度百科` : cityBaike.attribution };
     }
-    const cityBing = await searchBingImages(`${cleanCity} 风景 地标`, `${cleanCity} 城市实景`);
+    const cityBing = acceptOrDefer(await searchBingImages(`${target} 风景 地标`, target === cleanCity ? `${cleanCity} 城市实景` : target));
     if (cityBing) return cityBing;
     const cityWikiUrl =
-      `https://zh.wikipedia.org/w/api.php?action=query&generator=search&gsrsearch=${encodeURIComponent(cleanCity)}` +
-      '&gsrlimit=3&prop=pageimages|info&piprop=thumbnail|original&pithumbsize=960&inprop=url&format=json&origin=*';
+      `https://zh.wikipedia.org/w/api.php?action=query&generator=search&gsrsearch=${encodeURIComponent(target)}` +
+      '&gsrlimit=4&prop=pageimages|info&piprop=thumbnail|original&pithumbsize=960&inprop=url&format=json&origin=*';
     const cityWiki = await fetchPublicJson<{
       query?: {
         pages?: Record<string, {
@@ -3206,15 +3244,16 @@ async function searchMobilePlacePhoto(
       const img = p.thumbnail?.source || p.original?.source || '';
       if (!img || !img.startsWith('https://')) continue;
       if (isBadImage(img, p.title || '')) continue;
-      return {
+      const accepted = acceptOrDefer({
         url: img,
-        sourceUrl: p.fullurl || `https://zh.wikipedia.org/wiki/${encodeURIComponent(p.title || cleanCity)}`,
-        attribution: `${cleanCity} 城市实景参考 · 维基百科`,
-      };
+        sourceUrl: p.fullurl || `https://zh.wikipedia.org/wiki/${encodeURIComponent(p.title || target)}`,
+        attribution: target === cleanCity ? `${cleanCity} 城市实景参考 · 维基百科` : `维基百科 · ${p.title || target}`,
+      });
+      if (accepted) return accepted;
     }
   }
 
-  return null;
+  return fallbackExcluded;
 }
 
 interface MobileGeoBounds {
@@ -3301,11 +3340,12 @@ function resolveMobileProvinceBounds(cityText: string, placeName = ''): MobileGe
 
   let provCode = '';
   for (const token of cleanTokens) {
+    if (token.length < 2) continue;
     if (EXTRA_PLACE_PROVINCE[token]) {
       provCode = EXTRA_PLACE_PROVINCE[token];
       break;
     }
-    const adMatch = MOBILE_CITY_ADCODES.find(([name]) => token === name || token.includes(name) || name.includes(token));
+    const adMatch = MOBILE_CITY_ADCODES.find(([name]) => token === name || token.includes(name) || (token.length >= 2 && name.includes(token)));
     if (adMatch) {
       provCode = adMatch[2];
       break;
@@ -3340,6 +3380,107 @@ function resolveMobileProvinceBounds(cityText: string, placeName = ''): MobileGe
     provinceName,
     provinceCode: provCode,
   };
+}
+
+const mobileCityBoundsCache = new Map<string, MobileGeoBounds | null>();
+
+function computeFeatureBBox(geometry: { type: string; coordinates: unknown } | null | undefined): [number, number, number, number] | null {
+  if (!geometry || !geometry.coordinates) return null;
+  let minLon = Infinity;
+  let minLat = Infinity;
+  let maxLon = -Infinity;
+  let maxLat = -Infinity;
+  const walk = (coords: unknown) => {
+    if (!Array.isArray(coords)) return;
+    if (coords.length >= 2 && typeof coords[0] === 'number' && typeof coords[1] === 'number') {
+      const lon = coords[0];
+      const lat = coords[1];
+      if (lon < minLon) minLon = lon;
+      if (lon > maxLon) maxLon = lon;
+      if (lat < minLat) minLat = lat;
+      if (lat > maxLat) maxLat = lat;
+      return;
+    }
+    for (const item of coords) walk(item);
+  };
+  walk(geometry.coordinates);
+  if (!Number.isFinite(minLon) || !Number.isFinite(minLat) || !Number.isFinite(maxLon) || !Number.isFinite(maxLat)) {
+    return null;
+  }
+  return [minLon, minLat, maxLon, maxLat];
+}
+
+/** 从本地内置省市行政区 GeoJSON 解析目标城市/区县精确地理边界（例如海口市精确边界），彻底杜绝搜到外城或外省。 */
+async function resolveMobileCityBounds(
+  cityText: string,
+  provinceBounds: MobileGeoBounds | null,
+): Promise<MobileGeoBounds | null> {
+  if (!provinceBounds || !cityText.trim()) return null;
+  const tokens = cityText
+    .split(/[·•・\s/,，\-—→]+/)
+    .map((s) => s.replace(/(?:黎族苗族|黎族|苗族|藏族|回族|维吾尔|壮族|蒙古族|朝鲜族|傣族|白族|彝族|土家族|布依族|侗族)?(?:特别行政区|自治区|自治州|自治县|省|市|地区|盟|县|区)$/, '').trim())
+    .filter((s) => s.length >= 2);
+  if (!tokens.length) return null;
+  const targetToken = tokens[tokens.length - 1];
+  if (targetToken === provinceBounds.provinceName) return null;
+
+  const cacheKey = `${provinceBounds.provinceCode}|${targetToken}`;
+  if (mobileCityBoundsCache.has(cacheKey)) {
+    return mobileCityBoundsCache.get(cacheKey) ?? null;
+  }
+  try {
+    const geo = await loadProvinceMap(provinceBounds.provinceCode);
+    const cleanFeatureName = (raw: string) =>
+      raw.replace(/(?:黎族苗族|黎族|苗族|藏族|回族|维吾尔|壮族|蒙古族|朝鲜族|傣族|白族|彝族|土家族|布依族|侗族)?(?:特别行政区|自治区|自治州|自治县|省|市|地区|盟|县|区)$/, '').trim();
+    const matched = geo.features.find((f) => {
+      const name = cleanFeatureName(String(f.properties?.name || ''));
+      return name && (name === targetToken || name.includes(targetToken) || targetToken.includes(name));
+    });
+    if (!matched) {
+      mobileCityBoundsCache.set(cacheKey, null);
+      return null;
+    }
+    const bbox = computeFeatureBBox(matched.geometry as unknown as { type: string; coordinates: unknown });
+    if (!bbox) {
+      mobileCityBoundsCache.set(cacheKey, null);
+      return null;
+    }
+    const [rawMinLon, rawMinLat, rawMaxLon, rawMaxLat] = bbox;
+    const centerLon = Array.isArray(matched.properties?.center) && typeof matched.properties.center[0] === 'number'
+      ? matched.properties.center[0]
+      : (rawMinLon + rawMaxLon) / 2;
+    const centerLat = Array.isArray(matched.properties?.center) && typeof matched.properties.center[1] === 'number'
+      ? matched.properties.center[1]
+      : (rawMinLat + rawMaxLat) / 2;
+    // 适度外扩约 15~20km（0.18°），覆盖郊区景点同时严格锁在目标城市范围内
+    const pad = 0.18;
+    const result: MobileGeoBounds = {
+      minLon: Math.max(provinceBounds.minLon, rawMinLon - pad),
+      minLat: Math.max(provinceBounds.minLat, rawMinLat - pad),
+      maxLon: Math.min(provinceBounds.maxLon, rawMaxLon + pad),
+      maxLat: Math.min(provinceBounds.maxLat, rawMaxLat + pad),
+      centerLon,
+      centerLat,
+      provinceName: provinceBounds.provinceName,
+      provinceCode: provinceBounds.provinceCode,
+    };
+    mobileCityBoundsCache.set(cacheKey, result);
+    return result;
+  } catch {
+    mobileCityBoundsCache.set(cacheKey, null);
+    return null;
+  }
+}
+
+function deterministicCityJitter(seed: string): [number, number] {
+  let h = 2166136261;
+  for (let i = 0; i < seed.length; i += 1) {
+    h ^= seed.charCodeAt(i);
+    h = Math.imul(h, 16777619);
+  }
+  const angle = ((h >>> 0) % 360) * (Math.PI / 180);
+  const radius = 0.008 + (((h >>> 8) & 0xff) / 255) * 0.014;
+  return [Math.sin(angle) * radius, Math.cos(angle) * radius];
 }
 
 function haversineKm(lat1: number, lon1: number, lat2: number, lon2: number): number {
@@ -3388,15 +3529,17 @@ async function locateSingleMobilePlace(
   const looksChinese = /[\u4e00-\u9fff]/.test(`${city}${name}`);
   const inChina = (lat: number, lng: number) => lat >= 17 && lat <= 55 && lng >= 72 && lng <= 136;
 
-  // 解析目标省/区域边界，防止同名景点飞到外省（例如海南棋子湾/月亮湾飞到江西/山东/台湾）
-  const expectedBounds = resolveMobileProvinceBounds(city, baseName) ?? fallbackBounds;
-  const provPrefix = expectedBounds?.provinceName && !city.includes(expectedBounds.provinceName)
-    ? expectedBounds.provinceName
+  // 解析目标省/区域边界与目标城市精确边界，防止同名景点飞到外省或外城（例如海口只搜海口，海南只搜海南）
+  const provinceBounds = resolveMobileProvinceBounds(city, baseName) ?? fallbackBounds;
+  const cityBounds = await resolveMobileCityBounds(city || baseName, provinceBounds);
+  const strictBounds = cityBounds ?? provinceBounds;
+  const provPrefix = provinceBounds?.provinceName && !city.includes(provinceBounds.provinceName)
+    ? provinceBounds.provinceName
     : '';
 
-  const withinExpected = (lat: number, lng: number) => {
+  const withinBounds = (lat: number, lng: number, bounds: MobileGeoBounds | null) => {
     if (looksChinese && !inChina(lat, lng)) return false;
-    return isWithinGeoBounds(lat, lng, expectedBounds);
+    return isWithinGeoBounds(lat, lng, bounds);
   };
 
   const scenicQueries = [...new Set([
@@ -3412,45 +3555,47 @@ async function locateSingleMobilePlace(
     shortScenic.length >= 2 && shortScenic !== baseName ? shortScenic : '',
   ].filter(Boolean))];
 
-  // 0) 优先查中文维基百科精确景点坐标（国内知名景区覆盖率极高，严格校验地理边界）
-  for (const q of scenicQueries.slice(0, 2)) {
-    const wikiCoordUrl =
-      `https://zh.wikipedia.org/w/api.php?action=query&generator=search&gsrsearch=${encodeURIComponent(q)}` +
-      '&gsrlimit=6&prop=coordinates|info&inprop=url&format=json&origin=*';
-    const wiki = await fetchPublicJson<{
-      query?: {
-        pages?: Record<string, {
-          index?: number;
-          title?: string;
-          fullurl?: string;
-          coordinates?: Array<{ lat?: number; lon?: number }>;
-        }>;
-      };
-    }>(wikiCoordUrl, 5500);
-    const wikiPages = Object.values(wiki?.query?.pages ?? {}).sort((a, b) => (a.index ?? 99) - (b.index ?? 99));
-    for (const p of wikiPages) {
-      const c = p.coordinates?.[0];
-      if (!c || !Number.isFinite(c.lat) || !Number.isFinite(c.lon)) continue;
-      const lat = Number(c.lat);
-      const lng = Number(c.lon);
-      if (!withinExpected(lat, lng)) continue;
-      // 避免匹配到毫不相干词条：标题需与景点名有明确重叠
-      const title = String(p.title || '');
-      const cleanKey = shortScenic.length >= 2 ? shortScenic : baseName;
-      if (cleanKey.length >= 2 && !title.includes(cleanKey) && !cleanKey.includes(title) && !title.includes(cleanKey.slice(0, 2))) {
-        continue;
+  // 0) 优先查中文维基百科精确景点坐标（国内知名景区覆盖率极高，先锁目标城市，再放宽至同省）
+  for (const activeBounds of cityBounds && provinceBounds ? [cityBounds, provinceBounds] : [strictBounds]) {
+    for (const q of scenicQueries.slice(0, 2)) {
+      const wikiCoordUrl =
+        `https://zh.wikipedia.org/w/api.php?action=query&generator=search&gsrsearch=${encodeURIComponent(q)}` +
+        '&gsrlimit=6&prop=coordinates|info&inprop=url&format=json&origin=*';
+      const wiki = await fetchPublicJson<{
+        query?: {
+          pages?: Record<string, {
+            index?: number;
+            title?: string;
+            fullurl?: string;
+            coordinates?: Array<{ lat?: number; lon?: number }>;
+          }>;
+        };
+      }>(wikiCoordUrl, 5500);
+      const wikiPages = Object.values(wiki?.query?.pages ?? {}).sort((a, b) => (a.index ?? 99) - (b.index ?? 99));
+      for (const p of wikiPages) {
+        const c = p.coordinates?.[0];
+        if (!c || !Number.isFinite(c.lat) || !Number.isFinite(c.lon)) continue;
+        const lat = Number(c.lat);
+        const lng = Number(c.lon);
+        if (!withinBounds(lat, lng, activeBounds)) continue;
+        // 避免匹配到毫不相干词条：标题需与景点名有明确重叠
+        const title = String(p.title || '');
+        const cleanKey = shortScenic.length >= 2 ? shortScenic : baseName;
+        if (cleanKey.length >= 2 && !title.includes(cleanKey) && !cleanKey.includes(title) && !title.includes(cleanKey.slice(0, 2))) {
+          continue;
+        }
+        return {
+          key: place.key,
+          status: 'located',
+          latitude: lat,
+          longitude: lng,
+          label: title || baseName,
+          source: '维基百科坐标',
+          sourceUrl: p.fullurl || `https://zh.wikipedia.org/wiki/${encodeURIComponent(title || q)}`,
+          precision: 'place',
+          coordinateSystem: 'WGS84',
+        };
       }
-      return {
-        key: place.key,
-        status: 'located',
-        latitude: lat,
-        longitude: lng,
-        label: title || baseName,
-        source: '维基百科坐标',
-        sourceUrl: p.fullurl || `https://zh.wikipedia.org/wiki/${encodeURIComponent(title || q)}`,
-        precision: 'place',
-        coordinateSystem: 'WGS84',
-      };
     }
   }
 
@@ -3465,116 +3610,149 @@ async function locateSingleMobilePlace(
     ...cityFallbackQueries,
   ].filter(Boolean))];
 
-  const scoreCandidate = (cand: { latitude: number; longitude: number; label: string; state?: string; city?: string; county?: string }) => {
+  const scoreCandidate = (
+    cand: { latitude: number; longitude: number; label: string; state?: string; city?: string; county?: string },
+    anchorBounds: MobileGeoBounds | null,
+  ) => {
     let score = 0;
     const text = `${cand.label} ${cand.state || ''} ${cand.city || ''} ${cand.county || ''}`;
-    if (expectedBounds?.provinceName && text.includes(expectedBounds.provinceName)) score += 60;
-    if (specificCity && text.includes(specificCity)) score += 45;
-    if (shortScenic.length >= 2 && text.includes(shortScenic)) score += 30;
-    if (expectedBounds) {
-      const dist = haversineKm(cand.latitude, cand.longitude, expectedBounds.centerLat, expectedBounds.centerLon);
-      score -= Math.min(40, dist / 15);
+    if (anchorBounds?.provinceName && text.includes(anchorBounds.provinceName)) score += 60;
+    if (specificCity && text.includes(specificCity)) score += 55;
+    if (shortScenic.length >= 2 && text.includes(shortScenic)) score += 35;
+    if (anchorBounds) {
+      const dist = haversineKm(cand.latitude, cand.longitude, anchorBounds.centerLat, anchorBounds.centerLon);
+      score -= Math.min(45, dist / 12);
     }
     return score;
   };
 
-  const photonBias = expectedBounds
-    ? `&lat=${expectedBounds.centerLat.toFixed(4)}&lon=${expectedBounds.centerLon.toFixed(4)}&bbox=${expectedBounds.minLon.toFixed(3)},${expectedBounds.minLat.toFixed(3)},${expectedBounds.maxLon.toFixed(3)},${expectedBounds.maxLat.toFixed(3)}`
-    : '';
-  const nomViewbox = expectedBounds
-    ? `&viewbox=${expectedBounds.minLon.toFixed(3)},${expectedBounds.maxLat.toFixed(3)},${expectedBounds.maxLon.toFixed(3)},${expectedBounds.minLat.toFixed(3)}&bounded=1`
-    : '';
+  // 先在目标城市精确边界内检索（例如海口只搜海口），若未命中再放宽至同省边界（兼顾跨区县/海岛景区），绝不越省
+  const searchPhases: Array<{ bounds: MobileGeoBounds | null; queryList: string[] }> = cityBounds && provinceBounds
+    ? [
+        { bounds: cityBounds, queryList: scenicQueries },
+        { bounds: provinceBounds, queryList: scenicQueries.slice(0, 4) },
+        { bounds: cityBounds, queryList: cityFallbackQueries },
+      ]
+    : [{ bounds: strictBounds, queryList: queries }];
 
-  for (let qi = 0; qi < queries.length; qi += 1) {
-    const q = queries[qi];
-    const isCityFallback = cityFallbackQueries.includes(q) && q !== baseName && q !== shortScenic;
+  for (const phase of searchPhases) {
+    const activeBounds = phase.bounds;
+    const photonBias = activeBounds
+      ? `&lat=${activeBounds.centerLat.toFixed(4)}&lon=${activeBounds.centerLon.toFixed(4)}&bbox=${activeBounds.minLon.toFixed(3)},${activeBounds.minLat.toFixed(3)},${activeBounds.maxLon.toFixed(3)},${activeBounds.maxLat.toFixed(3)}`
+      : '';
+    const nomViewbox = activeBounds
+      ? `&viewbox=${activeBounds.minLon.toFixed(3)},${activeBounds.maxLat.toFixed(3)},${activeBounds.maxLon.toFixed(3)},${activeBounds.minLat.toFixed(3)}&bounded=1`
+      : '';
 
-    // 1) Komoot Photon（带省市 bbox + center 偏置，严格校验省市边界）
-    const photonUrl = `https://photon.komoot.io/api/?q=${encodeURIComponent(q)}&limit=8${photonBias}`;
-    const photon = await fetchPublicJson<{
-      features?: Array<{
-        geometry?: { coordinates?: [number, number] };
-        properties?: { name?: string; city?: string; county?: string; state?: string; country?: string };
-      }>;
-    }>(photonUrl, 6000);
-    const photonHits = (photon?.features ?? [])
-      .map((f) => {
-        const coords = f.geometry?.coordinates;
-        if (!coords || coords.length < 2) return null;
-        const [lng, lat] = coords;
-        if (!Number.isFinite(lat) || !Number.isFinite(lng)) return null;
-        if (!withinExpected(lat, lng)) return null;
-        const p = f.properties ?? {};
-        const label = [p.name, p.county || p.city, p.state].filter(Boolean).join(' · ') || q;
+    for (let qi = 0; qi < phase.queryList.length; qi += 1) {
+      const q = phase.queryList[qi];
+      const isCityFallback = cityFallbackQueries.includes(q) && q !== baseName && q !== shortScenic;
+
+      // 1) Komoot Photon（带省市 bbox + center 偏置，严格校验目标范围边界）
+      const photonUrl = `https://photon.komoot.io/api/?q=${encodeURIComponent(q)}&limit=8${photonBias}`;
+      const photon = await fetchPublicJson<{
+        features?: Array<{
+          geometry?: { coordinates?: [number, number] };
+          properties?: { name?: string; city?: string; county?: string; state?: string; country?: string };
+        }>;
+      }>(photonUrl, 6000);
+      const photonHits = (photon?.features ?? [])
+        .map((f) => {
+          const coords = f.geometry?.coordinates;
+          if (!coords || coords.length < 2) return null;
+          const [lng, lat] = coords;
+          if (!Number.isFinite(lat) || !Number.isFinite(lng)) return null;
+          if (!withinBounds(lat, lng, activeBounds)) return null;
+          const p = f.properties ?? {};
+          const label = [p.name, p.county || p.city, p.state].filter(Boolean).join(' · ') || q;
+          return {
+            latitude: lat,
+            longitude: lng,
+            label,
+            state: p.state,
+            city: p.city,
+            county: p.county,
+            source: 'OpenStreetMap',
+            precision: (isCityFallback ? 'area' : 'place') as 'area' | 'place',
+          };
+        })
+        .filter((x): x is NonNullable<typeof x> => Boolean(x))
+        .sort((a, b) => scoreCandidate(b, activeBounds) - scoreCandidate(a, activeBounds));
+
+      if (photonHits.length) {
+        const best = photonHits[0];
         return {
-          latitude: lat,
-          longitude: lng,
-          label,
-          state: p.state,
-          city: p.city,
-          county: p.county,
-          source: 'OpenStreetMap',
-          precision: (isCityFallback ? 'area' : 'place') as 'area' | 'place',
+          key: place.key,
+          status: 'located',
+          latitude: best.latitude,
+          longitude: best.longitude,
+          label: best.label,
+          source: best.source,
+          sourceUrl: `https://www.openstreetmap.org/?mlat=${best.latitude}&mlon=${best.longitude}#map=15/${best.latitude}/${best.longitude}`,
+          precision: best.precision,
+          coordinateSystem: 'WGS84',
+          ...(photonHits.length > 1 ? {
+            candidates: photonHits.slice(0, 4).map(({ latitude, longitude, label, source, precision }) => ({
+              latitude, longitude, label, source, precision,
+            })),
+          } : {}),
         };
-      })
-      .filter((x): x is NonNullable<typeof x> => Boolean(x))
-      .sort((a, b) => scoreCandidate(b) - scoreCandidate(a));
+      }
 
-    if (photonHits.length) {
-      const best = photonHits[0];
-      return {
-        key: place.key,
-        status: 'located',
-        latitude: best.latitude,
-        longitude: best.longitude,
-        label: best.label,
-        source: best.source,
-        sourceUrl: `https://www.openstreetmap.org/?mlat=${best.latitude}&mlon=${best.longitude}#map=15/${best.latitude}/${best.longitude}`,
-        precision: best.precision,
-        coordinateSystem: 'WGS84',
-        ...(photonHits.length > 1 ? {
-          candidates: photonHits.slice(0, 4).map(({ latitude, longitude, label, source, precision }) => ({
-            latitude, longitude, label, source, precision,
-          })),
-        } : {}),
-      };
-    }
+      // 2) OpenStreetMap Nominatim 兜底（带 viewbox + bounded=1 严格约束在目标城市/省范围内）
+      const nomUrl = `https://nominatim.openstreetmap.org/search?q=${encodeURIComponent(q)}&format=json&limit=6&accept-language=zh-CN${nomViewbox}`;
+      const nom = await fetchPublicJson<Array<{ lat?: string; lon?: string; display_name?: string }>>(nomUrl, 6500);
+      const nomHits = (Array.isArray(nom) ? nom : [])
+        .map((item) => {
+          const lat = Number(item.lat);
+          const lng = Number(item.lon);
+          if (!Number.isFinite(lat) || !Number.isFinite(lng)) return null;
+          if (!withinBounds(lat, lng, activeBounds)) return null;
+          return {
+            latitude: lat,
+            longitude: lng,
+            label: String(item.display_name || q).split(',').slice(0, 3).join(' · '),
+            source: 'OpenStreetMap',
+            precision: (isCityFallback ? 'area' : 'place') as 'area' | 'place',
+          };
+        })
+        .filter((x): x is NonNullable<typeof x> => Boolean(x))
+        .sort((a, b) => scoreCandidate(b, activeBounds) - scoreCandidate(a, activeBounds));
 
-    // 2) OpenStreetMap Nominatim 兜底（带 viewbox + bounded=1 严格约束在省市范围内）
-    const nomUrl = `https://nominatim.openstreetmap.org/search?q=${encodeURIComponent(q)}&format=json&limit=6&accept-language=zh-CN${nomViewbox}`;
-    const nom = await fetchPublicJson<Array<{ lat?: string; lon?: string; display_name?: string }>>(nomUrl, 6500);
-    const nomHits = (Array.isArray(nom) ? nom : [])
-      .map((item) => {
-        const lat = Number(item.lat);
-        const lng = Number(item.lon);
-        if (!Number.isFinite(lat) || !Number.isFinite(lng)) return null;
-        if (!withinExpected(lat, lng)) return null;
+      if (nomHits.length) {
+        const best = nomHits[0];
         return {
-          latitude: lat,
-          longitude: lng,
-          label: String(item.display_name || q).split(',').slice(0, 3).join(' · '),
-          source: 'OpenStreetMap',
-          precision: (isCityFallback ? 'area' : 'place') as 'area' | 'place',
+          key: place.key,
+          status: 'located',
+          latitude: best.latitude,
+          longitude: best.longitude,
+          label: best.label,
+          source: best.source,
+          sourceUrl: `https://www.openstreetmap.org/?mlat=${best.latitude}&mlon=${best.longitude}#map=15/${best.latitude}/${best.longitude}`,
+          precision: best.precision,
+          coordinateSystem: 'WGS84',
+          ...(nomHits.length > 1 ? { candidates: nomHits.slice(0, 4) } : {}),
         };
-      })
-      .filter((x): x is NonNullable<typeof x> => Boolean(x))
-      .sort((a, b) => scoreCandidate(b) - scoreCandidate(a));
-
-    if (nomHits.length) {
-      const best = nomHits[0];
-      return {
-        key: place.key,
-        status: 'located',
-        latitude: best.latitude,
-        longitude: best.longitude,
-        label: best.label,
-        source: best.source,
-        sourceUrl: `https://www.openstreetmap.org/?mlat=${best.latitude}&mlon=${best.longitude}#map=15/${best.latitude}/${best.longitude}`,
-        precision: best.precision,
-        coordinateSystem: 'WGS84',
-        ...(nomHits.length > 1 ? { candidates: nomHits.slice(0, 4) } : {}),
-      };
+      }
     }
+  }
+
+  // 3) 最终保底：若外部地图接口未收录该小众景点，直接落点在目标城市（或省）内置行政区中心附近，确保不丢失且绝不飘到外地
+  if (strictBounds) {
+    const [dLat, dLng] = deterministicCityJitter(`${city}|${baseName}`);
+    const lat = Math.min(strictBounds.maxLat, Math.max(strictBounds.minLat, strictBounds.centerLat + dLat));
+    const lng = Math.min(strictBounds.maxLon, Math.max(strictBounds.minLon, strictBounds.centerLon + dLng));
+    return {
+      key: place.key,
+      status: 'located',
+      latitude: lat,
+      longitude: lng,
+      label: [specificCity || strictBounds.provinceName, baseName].filter(Boolean).join(' · ') || baseName,
+      source: '城市区域参考定位',
+      sourceUrl: `https://www.openstreetmap.org/?mlat=${lat}&mlon=${lng}#map=13/${lat}/${lng}`,
+      precision: 'area',
+      coordinateSystem: 'WGS84',
+    };
   }
 
   return {
@@ -3584,6 +3762,60 @@ async function locateSingleMobilePlace(
   };
 }
 
+const mobilePhotoCache = new Map<string, { url: string; sourceUrl: string; attribution: string } | null>();
+const mobileGeoCache = new Map<string, Awaited<ReturnType<typeof locateSingleMobilePlace>>>();
+
+async function runWithConcurrency<T, R>(
+  items: T[],
+  limit: number,
+  worker: (item: T, index: number) => Promise<R>,
+): Promise<R[]> {
+  const results = new Array<R>(items.length);
+  let cursor = 0;
+  const runWorker = async () => {
+    while (cursor < items.length) {
+      const idx = cursor;
+      cursor += 1;
+      results[idx] = await worker(items[idx], idx);
+    }
+  };
+  const workers = Array.from({ length: Math.min(Math.max(1, limit), items.length) }, () => runWorker());
+  await Promise.all(workers);
+  return results;
+}
+
+/** 生成行程后限时并发预取景点实景图（默认 4.5s 上限），让行程一展示就能直接看到实景照片，未赶上的再由卡片后台自动补齐。 */
+async function prefetchMobilePlanPhotos(content: PlannerContent, budgetMs = 4500): Promise<void> {
+  const sights = content.days
+    .flatMap((day) => day.activities)
+    .filter((act) => act.kind === 'sight' && !act.photo);
+  if (!sights.length) return;
+  const work = runWithConcurrency(sights, 4, async (act) => {
+    const queryTitle = (act.photoQuery || act.title).trim();
+    const cacheKey = `${act.city.trim()}|${queryTitle}`;
+    try {
+      if (mobilePhotoCache.has(cacheKey)) {
+        const cached = mobilePhotoCache.get(cacheKey);
+        if (cached) act.photo = cached;
+        return;
+      }
+      const found = await searchMobilePlacePhoto(act.city, queryTitle, act.location);
+      mobilePhotoCache.set(cacheKey, found);
+      if (mobilePhotoCache.size > 300) {
+        const firstKey = mobilePhotoCache.keys().next().value;
+        if (firstKey) mobilePhotoCache.delete(firstKey);
+      }
+      if (found) act.photo = found;
+    } catch {
+      // 单张失败不阻塞整份行程
+    }
+  });
+  await Promise.race([
+    work,
+    new Promise<void>((resolve) => setTimeout(resolve, budgetMs)),
+  ]);
+}
+
   if (endpoint === 'generate') {
     onProgress('规划行程中…');
     const req = normalizeMobileRequest(payload.request);
@@ -3591,24 +3823,26 @@ async function locateSingleMobilePlace(
     const selfDrive = isSelfDriveTransport(req.transport);
     const transitRule = selfDrive
       ? '市内交通卡填 1 条自驾项：transferOptions:[{"mode":"drive","recommended":true,"distanceKm":4.2,"durationMinutes":14}]，transportMode写"自驾"。'
-      : '相邻景点间可写简明交通卡（kind:"transport"），填 transportMode 与 distanceKm，主推荐写 1~2 条 transferOptions（详细备选方案会由后续交通接口自动补全）。';
+      : '市内交通卡（kind:"transport"）仅写 transportMode 与 distanceKm，不要展开 transferOptions（系统会在展示后异步补全详细换乘方案）。';
     const sys = [
-      '你是周游地图专业中文旅行规划师。请严格返回紧凑合法 JSON 对象，不要输出任何额外说明或注释。',
-      `必须严格按以下结构返回，共 ${expectedDays} 天（从 ${req.startDate} 起连续每一天，每天 3~5 个核心活动，简洁实用勿冗长）：`,
-      '{"title":"行程标题","summary":"行程亮点概要","cities":[{"name":"城市名"}],"constraints":["约束说明"],"warnings":["实用提醒"],"days":[{"date":"YYYY-MM-DD","title":"当天主题","weather":"当季天气参考","activities":[{"id":"d1-a1","kind":"sight|food|transport|rest","period":"morning|noon|afternoon|evening","startTime":"09:00","endTime":"11:30","title":"活动名","city":"城市","location":"具体地点","description":"国家5A级景区 · 简明点出核心特色（如民国时期建筑群），25~50字","transportMode":"","meal":null,"costs":[{"id":"c1","label":"门票","category":"tickets","unit":"ticket","unitPriceCents":6000,"quantity":1,"occurrences":1}]}],"lodging":{"city":"城市","area":"推荐住宿片区","searchKeyword":"酒店搜索词","reason":"选址理由","costs":[{"id":"l1","label":"住宿","category":"lodging","unit":"room","unitPriceCents":35000,"quantity":1,"occurrences":1}]}}],"alternatives":[{"title":"备选景点","city":"城市","reason":"推荐理由","rainyDay":true}],"unvisitedHighlights":[{"title":"未排入的热门景点名","city":"城市","grade":"5A或4A或空串","feature":"15字内一句话特色","location":"所在区或地址"}]}',
-      '景点简介要求：每个 sight 活动的 description 必须简明写出特色（如历史年代/建筑/自然看点），若是国家4A或5A级景区须写明（如“国家5A级景区 · ...”），不要太长；每个 sight 额外写 photoQuery 为规范景点名（不加玩法词或括号，方便精准配图）；unvisitedHighlights 列出 4~6 个目的地热门但本次未去的景点。',
+      '你是周游地图专业中文旅行规划师。请严格返回紧凑合法 JSON 对象，不要输出 Markdown 围栏或多余说明。',
+      `必须严格按以下精简结构返回，共 ${expectedDays} 天（从 ${req.startDate} 起连续每一天，每天 3~5 个核心活动，简洁实用勿冗长）：`,
+      '{"title":"行程标题","summary":"30字内亮点概要","cities":[{"name":"城市名"}],"constraints":["约束"],"warnings":["实用提醒"],"days":[{"date":"YYYY-MM-DD","title":"当天主题","weather":"简短天气","activities":[{"kind":"sight|food|transport|rest","period":"morning|noon|afternoon|evening","startTime":"09:00","endTime":"11:30","title":"活动名","city":"城市","location":"具体地点","photoQuery":"规范景点名","description":"国家5A级景区 · 18~35字核心特色","costYuan":60}],"lodging":{"city":"城市","area":"推荐住宿片区","searchKeyword":"酒店搜索词","reason":"15字内选址理由","nightlyCostYuan":350}}],"alternatives":[{"title":"备选景点","city":"城市","reason":"15字内理由","rainyDay":true}]}',
+      '字段精简要求：1）活动直接写整数人民币 costYuan（免费写 0，住宿写 nightlyCostYuan），不要写冗长的 costs 数组，系统会自动展开明细；2）每个 sight 必须写规范 photoQuery（不加玩法词或括号，方便精准配图），并在 description 注明 5A/4A 级别与特色；3）alternatives 写 2~3 个即可；4）省略 id、空 transportMode、null 的 meal 与 unvisitedHighlights（系统展示后自动补全）。',
       transitRule,
-      '注意：非交通卡省略 distanceKm 与 transferOptions；最后一天 lodging 必须为 null；所有金额为人民币整数分（如 60 元填 6000）；kind 仅取 sight/food/transport/rest；period 仅取 morning/noon/afternoon/evening。',
+      '注意：最后一天 lodging 必须为 null；kind 仅取 sight/food/transport/rest；period 仅取 morning/noon/afternoon/evening。',
     ].join('\n');
     const isGuestGen = !getCloudToken();
     if (isGuestGen) {
       activeGuestGenerationSessionId = `gs_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
     }
     try {
-      const res = await callMobileModel(sys, `旅行需求：\n${JSON.stringify(req, null, 2)}`, { maxTokens: 8000 });
-      onProgress('整理路线与预算…');
+      const res = await callMobileModel(sys, `旅行需求：\n${JSON.stringify(req)}`, { maxTokens: 6500, jsonMode: true });
+      onProgress('整理路线、预算与实景配图…');
       const raw = extractJsonObject<Record<string, unknown>>(res.text);
       const content = normalizeMobilePlanContent(raw, req);
+      // 限时并发预取景点实景图，让行程一出现就带真实配图
+      await prefetchMobilePlanPhotos(content, 4500);
       if (isGuestGen && res.provider === FREE_TRIAL_PROVIDER_ID) {
         markGuestAiTrialUsed();
       }
@@ -3739,33 +3973,353 @@ async function locateSingleMobilePlace(
       : [
           '你是周游地图 AI 旅行助手。请严格返回单个合法 JSON 对象，不要输出 Markdown 代码块或任何多余文字；回答正文使用简洁中文分段，不要使用 ** 星号。',
           forceEdit
-            ? '用户已明确要求直接修改行程，请返回：{"action":"revision","summary":"一句话改动说明","patchDays":[仅包含本次修改到的天对象]}'
-            : '- 若是咨询问答或方案建议，返回：{"action":"answer","answer":"你的清晰中文回答"}\n- 当用户要求修改、补充、替换或重排行程时，返回：{"action":"revision","summary":"一句话改动说明","patchDays":[仅包含本次修改到的天对象]}',
-          'patchDays 中每天格式：{"date":"YYYY-MM-DD","title":"当天主题","weather":"天气","activities":[{"id":"d1-a1","kind":"sight|food|transport|rest","period":"morning|noon|afternoon|evening","startTime":"09:00","endTime":"11:30","title":"活动名","city":"城市","location":"具体地点","photoQuery":"规范景点名","description":"简明特色","transportMode":"","meal":null,"costs":[{"id":"c1","label":"门票","category":"tickets","unit":"ticket","unitPriceCents":6000,"quantity":1,"occurrences":1}]}],"lodging":{"city":"城市","area":"住宿片区","searchKeyword":"酒店搜索词","reason":"选址理由","costs":[{"id":"l1","label":"住宿","category":"lodging","unit":"room","unitPriceCents":35000,"quantity":1,"occurrences":1}]}}',
-          '重要规则：1）只修改用户要求改的天并放进 patchDays（未改的天不要重复输出，系统会自动保留原样与照片）；若需改全程再把所有天放入 patchDays；2）已锁定（locked:true）的活动不得修改或删除；3）最后一天 lodging 为 null；4）金额为人民币整数分；5）省略无关的 null 字段保持输出紧凑完整。',
+            ? '用户已明确要求直接修改行程，请返回：{"action":"revision","summary":"一句话改动说明","planTitle":"若行程名称需同步更新则填，否则省略","planSummary":"同步更新后的行程总览摘要（2~3句概括全程路线与看点，不写修改过程）","cities":["同步更新后的途经城市名列表（若城市有增减）"],"patchDays":[必须包含本次所有修改或补全的天对象]}'
+            : '- 若是咨询问答或方案建议，返回：{"action":"answer","answer":"你的清晰中文回答"}\n- 当用户要求修改、补全、更新每日行程、替换或重排日程时，返回：{"action":"revision","summary":"一句话改动说明","planTitle":"可选，若标题变化则更新","planSummary":"同步更新后的行程总览摘要（2~3句概括全程，不写修改过程）","cities":["可选，若途经城市变化则更新"],"patchDays":[必须包含本次所有修改或补全的天对象]}',
+          'patchDays 对应页面中的「每日行程」模块（DAY 1 ~ DAY N），每天格式：{"dayIndex":5,"date":"YYYY-MM-DD","title":"当天主题（具体地名与亮点，禁止写“第5天·某城”占位）","weather":"天气或季节说明","activities":[{"id":"d5-a1","kind":"sight|food|transport|rest","period":"morning|noon|afternoon|evening","startTime":"09:00","endTime":"11:30","title":"活动名","city":"城市","location":"具体地点","photoQuery":"规范景点名","description":"简明特色","transportMode":"","meal":null,"costs":[{"id":"c5-1","label":"门票","category":"tickets","unit":"ticket","unitPriceCents":6000,"quantity":1,"occurrences":1}]}],"lodging":{"city":"城市","area":"住宿片区","searchKeyword":"酒店搜索词","reason":"选址理由","costs":[{"id":"l5","label":"住宿","category":"lodging","unit":"room","unitPriceCents":35000,"quantity":1,"occurrences":1}]}}',
+          '关键规则：1）只要修改或补全了某一天，就必须在 patchDays 中给出该天完整的 dayIndex、date、title、activities（至少 2 项真实活动，含餐饮/景点/交通及预估费用 costs）与 lodging，绝不能只改 summary 或口头说“已补全”却省略 patchDays；2）同时输出同步后的 planSummary（以及变动时的 planTitle、cities），确保总览卡片、每日行程、路线城市和费用预算全部同步更新；3）未改的天不要重复输出，系统会自动保留原样与照片；4）已锁定（locked:true）的活动不得修改或删除；5）最后一天 lodging 必须为 null；6）金额为人民币整数分；7）省略无关的 null 字段保持输出紧凑完整。',
         ].join('\n');
 
+    const recentHistory = Array.isArray(plan?.messages)
+      ? plan.messages
+          .slice(-6)
+          .map((m) => `${m.role === 'user' ? '用户' : '助手'}：${String(m.text || '').slice(0, 260)}`)
+          .join('\n')
+      : '';
+
     const userMsg = origContent
-      ? `当前行程：${JSON.stringify(compactPlanForChat(origContent))}\n用户消息：${String(payload.message ?? '')}`
+      ? [
+          `当前行程（含总览与每日行程 DAY 1~DAY ${origContent.days.length}）：${JSON.stringify(compactPlanForChat(origContent))}`,
+          recentHistory ? `最近对话上下文：\n${recentHistory}` : '',
+          `用户最新消息：${String(payload.message ?? '')}`,
+        ].filter(Boolean).join('\n')
       : `用户消息：${String(payload.message ?? '')}`;
 
-    const res = await callMobileModel(sys, userMsg, { maxTokens: 10000 });
+    type ChatRevisionJson = {
+      action?: string;
+      answer?: string;
+      reply?: string;
+      summary?: string;
+      planTitle?: string;
+      planSummary?: string;
+      cities?: unknown[];
+      activity?: Record<string, unknown>;
+      patchDays?: unknown[];
+      updatedDays?: unknown[];
+      days?: unknown[];
+      content?: Record<string, unknown>;
+    };
+
+    const parseDayIndexToken = (raw: unknown): number => {
+      if (typeof raw === 'number' && Number.isInteger(raw)) return raw;
+      const s = String(raw ?? '').trim();
+      if (!s) return 0;
+      const m = s.match(/(?:day|d|第)\s*(\d{1,2})\s*天?/i) ?? s.match(/^(\d{1,2})$/);
+      return m ? Number(m[1]) : 0;
+    };
+
+    const matchPatchDayIndex = (
+      rawObj: Record<string, unknown>,
+      idx: number,
+      totalCount: number,
+      nextDays: PlannerDay[],
+    ): number => {
+      const rawDate = typeof rawObj.date === 'string' ? rawObj.date.trim() : '';
+      if (rawDate) {
+        const exact = nextDays.findIndex((d) => d.date === rawDate);
+        if (exact >= 0) return exact;
+        // 兼容 2027-2-1 / 02-01 / 02/01 / 2月1日 等不规范日期写法
+        const ymd = rawDate.match(/(\d{4})[-/.年](\d{1,2})[-/.月](\d{1,2})/);
+        if (ymd) {
+          const normalizedYmd = `${ymd[1]}-${ymd[2].padStart(2, '0')}-${ymd[3].padStart(2, '0')}`;
+          const byYmd = nextDays.findIndex((d) => d.date === normalizedYmd);
+          if (byYmd >= 0) return byYmd;
+          const mdTail = `-${ymd[2].padStart(2, '0')}-${ymd[3].padStart(2, '0')}`;
+          const byMd = nextDays.findIndex((d) => d.date.endsWith(mdTail));
+          if (byMd >= 0) return byMd;
+        }
+        const md = rawDate.match(/(?:^|[^\d])(\d{1,2})[-/.月](\d{1,2})/);
+        if (md) {
+          const mdTail = `-${md[1].padStart(2, '0')}-${md[2].padStart(2, '0')}`;
+          const byMd = nextDays.findIndex((d) => d.date.endsWith(mdTail));
+          if (byMd >= 0) return byMd;
+        }
+      }
+      const targetDayNum =
+        parseDayIndexToken(rawObj.dayIndex)
+        || parseDayIndexToken(rawObj.dayNumber)
+        || parseDayIndexToken(rawObj.dayNum)
+        || parseDayIndexToken(rawObj.day)
+        || parseDayIndexToken(rawObj.title);
+      if (targetDayNum >= 1 && targetDayNum <= nextDays.length) {
+        return targetDayNum - 1;
+      }
+      if (totalCount === nextDays.length) return idx;
+      return -1;
+    };
+
+    const isPlaceholderDay = (day: PlannerDay): boolean =>
+      day.activities.length === 1 && /自由安排（待补充）/.test(day.activities[0]?.title || '');
+
+    const daysHaveRealDiff = (prevDays: PlannerDay[], nextDays: PlannerDay[]): boolean => {
+      if (prevDays.length !== nextDays.length) return true;
+      for (let i = 0; i < prevDays.length; i += 1) {
+        const a = prevDays[i];
+        const b = nextDays[i];
+        if (a.title !== b.title || a.weather !== b.weather) return true;
+        if (JSON.stringify(a.lodging) !== JSON.stringify(b.lodging)) return true;
+        if (a.activities.length !== b.activities.length) return true;
+        for (let j = 0; j < a.activities.length; j += 1) {
+          const aa = a.activities[j];
+          const bb = b.activities[j];
+          if (
+            aa.title !== bb.title
+            || aa.startTime !== bb.startTime
+            || aa.endTime !== bb.endTime
+            || aa.city !== bb.city
+            || aa.location !== bb.location
+            || aa.description !== bb.description
+            || JSON.stringify(aa.costs) !== JSON.stringify(bb.costs)
+          ) {
+            return true;
+          }
+        }
+      }
+      return false;
+    };
+
+    const syncDerivedPlanFields = (
+      merged: PlannerContent,
+      orig: PlannerContent,
+      meta: { title?: unknown; summary?: unknown; cities?: unknown },
+    ): PlannerContent => {
+      const nextTitle = typeof meta.title === 'string' && meta.title.trim() ? meta.title.trim() : merged.title;
+      const nextSummary = typeof meta.summary === 'string' && meta.summary.trim() ? meta.summary.trim() : merged.summary;
+
+      // 同步途经城市列表：优先采纳 AI 显式返回的 cities，同时补齐每日行程中出现的新城市
+      let nextCities: JourneyCity[] = Array.isArray(meta.cities) && meta.cities.length
+        ? meta.cities
+            .map((item) => {
+              if (typeof item === 'string') return lookupMobileCity(item);
+              if (!item || typeof item !== 'object') return null;
+              const obj = item as Record<string, unknown>;
+              return lookupMobileCity(String(obj.name ?? obj.city ?? ''), obj.code, obj.provinceCode);
+            })
+            .filter((c): c is JourneyCity => Boolean(c))
+        : [...merged.cities];
+      if (!nextCities.length) nextCities = [...orig.cities];
+
+      // 清理已补全天数的旧「未解析到具体活动」占位警告
+      const cleanedWarnings = (merged.warnings ?? []).filter((w) => {
+        const m = w.match(/第\s*(\d+)\s*天未解析到具体活动/);
+        if (!m) return true;
+        const dIdx = Number(m[1]) - 1;
+        const day = merged.days[dIdx];
+        return !day || isPlaceholderDay(day);
+      });
+
+      // 过滤掉已排入行程的「未去热门景点」
+      const primaryCity = nextCities[0]?.name || orig.request.destination || '';
+      const nextUnvisited = merged.unvisitedHighlights?.length
+        ? normalizeMobileUnvisitedHighlights(merged.unvisitedHighlights, primaryCity, merged.days)
+        : (orig.unvisitedHighlights?.length
+            ? normalizeMobileUnvisitedHighlights(orig.unvisitedHighlights, primaryCity, merged.days)
+            : undefined);
+
+      return preserveExistingPhotos({
+        ...merged,
+        title: nextTitle,
+        summary: nextSummary,
+        cities: nextCities,
+        warnings: cleanedWarnings,
+        ...(nextUnvisited?.length ? { unvisitedHighlights: nextUnvisited } : {}),
+      }, orig);
+    };
+
+    const applyPatchDaysList = (
+      rawPatchDays: unknown[],
+      orig: PlannerContent,
+      meta: { title?: unknown; summary?: unknown; cities?: unknown },
+    ): { content: PlannerContent; appliedDays: number } | null => {
+      if (!rawPatchDays.length) return null;
+      const normalizedPatch = normalizeMobilePlanContent(
+        {
+          title: meta.title ?? orig.title,
+          summary: meta.summary ?? orig.summary,
+          cities: meta.cities ?? orig.cities,
+          days: rawPatchDays,
+        },
+        orig.request,
+        { patchMode: true },
+      );
+      const nextDays = [...orig.days];
+      let appliedDays = 0;
+      rawPatchDays.forEach((rawDay, idx) => {
+        const normDay = normalizedPatch.days[idx];
+        if (!normDay || !normDay.activities.length || isPlaceholderDay(normDay)) return;
+        const rawObj = (rawDay && typeof rawDay === 'object' ? rawDay : {}) as Record<string, unknown>;
+        const matchIdx = matchPatchDayIndex(rawObj, idx, rawPatchDays.length, nextDays);
+        if (matchIdx < 0) return;
+        const prevDay = nextDays[matchIdx];
+        const isLast = matchIdx === nextDays.length - 1;
+        const hasExplicitLodging = Object.prototype.hasOwnProperty.call(rawObj, 'lodging') || Object.prototype.hasOwnProperty.call(rawObj, 'stayArea');
+        const lockedPrev = prevDay.activities.filter((a) => a.locked);
+        const mergedActs = normDay.activities.map((a) => {
+          const lockedMatch = lockedPrev.find((lp) => lp.id === a.id);
+          return lockedMatch ? lockedMatch : a;
+        });
+        for (const lp of lockedPrev) {
+          if (!mergedActs.some((a) => a.id === lp.id)) mergedActs.push(lp);
+        }
+        mergedActs.sort((a, b) => a.startTime.localeCompare(b.startTime));
+        nextDays[matchIdx] = {
+          ...normDay,
+          date: prevDay.date,
+          activities: mergedActs,
+          lodging: isLast ? null : (hasExplicitLodging ? normDay.lodging : prevDay.lodging),
+        };
+        appliedDays += 1;
+      });
+      if (!appliedDays) return null;
+      return {
+        content: syncDerivedPlanFields({ ...orig, days: nextDays }, orig, meta),
+        appliedDays,
+      };
+    };
+
+    const tryBuildRevisionFromParsed = (
+      parsed: ChatRevisionJson,
+      orig: PlannerContent,
+    ): { summary: string; content: PlannerContent; daysChanged: boolean } | null => {
+      // 1) 单卡片局部修改（scopeId）
+      if (scopedActivity && scopedDayIdx >= 0 && parsed.activity && typeof parsed.activity === 'object') {
+        const patchDayRaw = {
+          date: orig.days[scopedDayIdx].date,
+          title: orig.days[scopedDayIdx].title,
+          weather: orig.days[scopedDayIdx].weather,
+          activities: [{ ...parsed.activity, id: scopedActivity.id }],
+          lodging: orig.days[scopedDayIdx].lodging,
+        };
+        const normalizedSingle = normalizeMobilePlanContent(
+          { days: [patchDayRaw], cities: orig.cities },
+          orig.request,
+          { patchMode: true },
+        );
+        const patchedAct = normalizedSingle.days[0]?.activities[0];
+        if (patchedAct) {
+          const keepPhoto =
+            scopedActivity.photo
+            && (patchedAct.photoQuery || patchedAct.title) === (scopedActivity.photoQuery || scopedActivity.title)
+            && patchedAct.city === scopedActivity.city
+              ? scopedActivity.photo
+              : null;
+          const mergedAct: PlannerActivity = {
+            ...patchedAct,
+            id: scopedActivity.id,
+            locked: scopedActivity.locked,
+            photo: keepPhoto,
+          };
+          const mergedContent: PlannerContent = {
+            ...orig,
+            days: orig.days.map((d, idx) =>
+              idx === scopedDayIdx
+                ? { ...d, activities: d.activities.map((a) => (a.id === scopedActivity.id ? mergedAct : a)) }
+                : d,
+            ),
+          };
+          return {
+            summary: String(parsed.summary || `已按要求调整「${mergedAct.title}」`),
+            content: mergedContent,
+            daysChanged: daysHaveRealDiff(orig.days, mergedContent.days),
+          };
+        }
+      }
+
+      const meta = {
+        title: parsed.planTitle ?? parsed.content?.title,
+        summary: parsed.planSummary ?? parsed.content?.summary,
+        cities: parsed.cities ?? parsed.content?.cities,
+      };
+
+      // 2) 按天局部增量修改（兼容 patchDays / updatedDays / content.patchDays）
+      const rawPatchDays = Array.isArray(parsed.patchDays) && parsed.patchDays.length
+        ? parsed.patchDays
+        : Array.isArray(parsed.updatedDays) && parsed.updatedDays.length
+          ? parsed.updatedDays
+          : (parsed.content && Array.isArray(parsed.content.patchDays) && parsed.content.patchDays.length
+              ? (parsed.content.patchDays as unknown[])
+              : null);
+      if (rawPatchDays) {
+        const applied = applyPatchDaysList(rawPatchDays, orig, meta);
+        if (applied) {
+          return {
+            summary: String(parsed.summary || '已按要求调整行程'),
+            content: applied.content,
+            daysChanged: daysHaveRealDiff(orig.days, applied.content.days),
+          };
+        }
+      }
+
+      // 3) 整份行程或局部 days 数组（content 或根级 days）
+      const fullRaw = (parsed.content && typeof parsed.content === 'object')
+        ? parsed.content
+        : (Array.isArray(parsed.days) ? (parsed as unknown as Record<string, unknown>) : null);
+      if (fullRaw) {
+        const rawDaysInput = Array.isArray(fullRaw.days) ? fullRaw.days : [];
+        // 若 AI 在 content.days 或根级 days 里只给了部分天数（例如只给了 Day 5、Day 6），按 patchDays 精准合入对应日期，绝不错位覆盖 Day 1~2！
+        if (rawDaysInput.length > 0 && rawDaysInput.length < orig.days.length) {
+          const partial = applyPatchDaysList(rawDaysInput, orig, {
+            title: fullRaw.title ?? meta.title,
+            summary: fullRaw.summary ?? meta.summary,
+            cities: fullRaw.cities ?? meta.cities,
+          });
+          if (partial) {
+            return {
+              summary: String(parsed.summary || '已按要求调整行程'),
+              content: partial.content,
+              daysChanged: daysHaveRealDiff(orig.days, partial.content.days),
+            };
+          }
+        }
+        if (rawDaysInput.length > 0) {
+          const normalized = normalizeMobilePlanContent(fullRaw, orig.request);
+          const mergedDays = normalized.days.map((day, idx) => {
+            const srcRaw = rawDaysInput[idx] as Record<string, unknown> | undefined;
+            const srcActs = srcRaw && (
+              Array.isArray(srcRaw.activities) ? srcRaw.activities
+                : Array.isArray(srcRaw.items) ? srcRaw.items
+                  : Array.isArray(srcRaw.schedule) ? srcRaw.schedule
+                    : []
+            );
+            if ((!srcActs || !srcActs.length) && isPlaceholderDay(day) && orig.days[idx]) {
+              return orig.days[idx];
+            }
+            return day;
+          });
+          const synced = syncDerivedPlanFields({ ...normalized, days: mergedDays }, orig, {
+            title: fullRaw.title ?? meta.title,
+            summary: fullRaw.summary ?? meta.summary,
+            cities: fullRaw.cities ?? meta.cities,
+          });
+          return {
+            summary: String(parsed.summary || '已按要求调整行程'),
+            content: synced,
+            daysChanged: daysHaveRealDiff(orig.days, synced.days),
+          };
+        }
+      }
+
+      return null;
+    };
+
+    const res = await callMobileModel(sys, userMsg, { maxTokens: 10000, jsonMode: true });
     try {
-      const parsed = extractJsonObject<{
-        action?: string;
-        answer?: string;
-        reply?: string;
-        summary?: string;
-        activity?: Record<string, unknown>;
-        patchDays?: unknown[];
-        days?: unknown[];
-        content?: Record<string, unknown>;
-      }>(res.text);
+      const parsed = extractJsonObject<ChatRevisionJson>(res.text);
 
       const actionLower = String(parsed.action || '').toLowerCase();
       const hasRevisionPayload = Boolean(
         parsed.activity
         || (Array.isArray(parsed.patchDays) && parsed.patchDays.length > 0)
+        || (Array.isArray(parsed.updatedDays) && parsed.updatedDays.length > 0)
         || (parsed.content && typeof parsed.content === 'object')
         || (Array.isArray(parsed.days) && parsed.days.length > 0),
       );
@@ -3777,158 +4331,44 @@ async function locateSingleMobilePlace(
         || (!parsed.answer && !parsed.reply && hasRevisionPayload);
 
       if (isRevision && origContent?.request) {
-        // 1) 单卡片局部修改（scopeId）
-        if (scopedActivity && scopedDayIdx >= 0 && parsed.activity && typeof parsed.activity === 'object') {
-          const patchDayRaw = {
-            date: origContent.days[scopedDayIdx].date,
-            title: origContent.days[scopedDayIdx].title,
-            weather: origContent.days[scopedDayIdx].weather,
-            activities: [{ ...parsed.activity, id: scopedActivity.id }],
-            lodging: origContent.days[scopedDayIdx].lodging,
-          };
-          const normalizedSingle = normalizeMobilePlanContent(
-            { days: [patchDayRaw], cities: origContent.cities },
-            origContent.request,
-            { patchMode: true },
-          );
-          const patchedAct = normalizedSingle.days[0]?.activities[0];
-          if (patchedAct) {
-            const keepPhoto =
-              scopedActivity.photo
-              && (patchedAct.photoQuery || patchedAct.title) === (scopedActivity.photoQuery || scopedActivity.title)
-              && patchedAct.city === scopedActivity.city
-                ? scopedActivity.photo
-                : null;
-            const mergedAct: PlannerActivity = {
-              ...patchedAct,
-              id: scopedActivity.id,
-              locked: scopedActivity.locked,
-              photo: keepPhoto,
-            };
-            const mergedContent: PlannerContent = {
-              ...origContent,
-              days: origContent.days.map((d, idx) =>
-                idx === scopedDayIdx
-                  ? { ...d, activities: d.activities.map((a) => (a.id === scopedActivity.id ? mergedAct : a)) }
-                  : d,
-              ),
-            };
-            return {
-              action: 'revision',
-              summary: String(parsed.summary || `已按要求调整「${mergedAct.title}」`),
-              content: mergedContent,
-              baseVersion,
-              scopeId,
-            } as unknown as T;
-          }
-        }
+        let built = tryBuildRevisionFromParsed(parsed, origContent);
 
-        // 2) 按天局部增量修改（patchDays）
-        if (Array.isArray(parsed.patchDays) && parsed.patchDays.length > 0) {
-          const normalizedPatch = normalizeMobilePlanContent(
-            {
-              title: parsed.content?.title ?? origContent.title,
-              summary: parsed.content?.summary ?? origContent.summary,
-              cities: parsed.content?.cities ?? origContent.cities,
-              days: parsed.patchDays,
-            },
-            origContent.request,
-            { patchMode: true },
-          );
-          const nextDays = [...origContent.days];
-          let appliedDays = 0;
-          parsed.patchDays.forEach((rawDay, idx) => {
-            const normDay = normalizedPatch.days[idx];
-            if (!normDay || !normDay.activities.length) return;
-            const rawObj = (rawDay && typeof rawDay === 'object' ? rawDay : {}) as Record<string, unknown>;
-            const targetDate = typeof rawObj.date === 'string' ? rawObj.date.trim() : '';
-            const targetDayNum = Number(rawObj.dayIndex ?? rawObj.day ?? 0);
-            let matchIdx = targetDate ? nextDays.findIndex((d) => d.date === targetDate) : -1;
-            if (matchIdx < 0 && Number.isInteger(targetDayNum) && targetDayNum >= 1 && targetDayNum <= nextDays.length) {
-              matchIdx = targetDayNum - 1;
-            }
-            if (matchIdx < 0 && parsed.patchDays!.length === nextDays.length) {
-              matchIdx = idx;
-            }
-            if (matchIdx < 0) return;
-            const prevDay = nextDays[matchIdx];
-            const isLast = matchIdx === nextDays.length - 1;
-            const hasExplicitLodging = Object.prototype.hasOwnProperty.call(rawObj, 'lodging') || Object.prototype.hasOwnProperty.call(rawObj, 'stayArea');
-            // 保留已锁定活动，避免误删触发 enforcePlannerScope 失败
-            const lockedPrev = prevDay.activities.filter((a) => a.locked);
-            const mergedActs = normDay.activities.map((a) => {
-              const lockedMatch = lockedPrev.find((lp) => lp.id === a.id);
-              return lockedMatch ? lockedMatch : a;
-            });
-            for (const lp of lockedPrev) {
-              if (!mergedActs.some((a) => a.id === lp.id)) mergedActs.push(lp);
-            }
-            mergedActs.sort((a, b) => a.startTime.localeCompare(b.startTime));
-            nextDays[matchIdx] = {
-              ...normDay,
-              date: prevDay.date,
-              activities: mergedActs,
-              lodging: isLast ? null : (hasExplicitLodging ? normDay.lodging : prevDay.lodging),
-            };
-            appliedDays += 1;
-          });
-          if (appliedDays > 0) {
-            const mergedContent = preserveExistingPhotos({
-              ...origContent,
-              days: nextDays,
-            }, origContent);
-            return {
-              action: 'revision',
-              summary: String(parsed.summary || '已按要求调整行程'),
-              content: mergedContent,
-              baseVersion,
-              scopeId,
-            } as unknown as T;
-          }
-        }
-
-        // 3) 整份行程替换（content 或根级 days）
-        const fullRaw = (parsed.content && typeof parsed.content === 'object')
-          ? parsed.content
-          : (Array.isArray(parsed.days) ? (parsed as unknown as Record<string, unknown>) : null);
-        if (fullRaw) {
+        // 防空改守卫：若 AI 声称已修改（action="revision"），但每日行程 days 实际未发生任何变化（常见于模型只回了 summary 没给 patchDays），自动追加一次定向重试！
+        if ((!built || !built.daysChanged) && !scopedActivity) {
+          onProgress('正在同步补全每日行程详情…');
+          const placeholderDayNums = origContent.days
+            .map((d, i) => (isPlaceholderDay(d) ? `第 ${i + 1} 天（${d.date}）` : ''))
+            .filter(Boolean);
+          const retryMsg = [
+            userMsg,
+            '',
+            `【系统纠偏】你刚才返回的改动说明是“${String(parsed.summary || '').slice(0, 120)}”，但没有在 patchDays 中输出具体变更后的每日行程 activities，导致页面「每日行程」模块未更新！`,
+            placeholderDayNums.length ? `当前仍为空占位的天数：${placeholderDayNums.join('、')}。` : '',
+            '请立刻返回包含完整 patchDays（每一天必须有 dayIndex、date、title、至少2个真实 activities 及费用 costs、lodging）和同步 planSummary 的合法 JSON！',
+          ].filter(Boolean).join('\n');
           try {
-            const rawDaysInput = Array.isArray(fullRaw.days) ? fullRaw.days : [];
-            const normalized = normalizeMobilePlanContent(fullRaw, origContent.request);
-            // 若输出在后几天被截断而触发“自由安排（待补充）”占位，自动保留原有天数内容，绝不覆盖掉已有行程
-            const mergedDays = normalized.days.map((day, idx) => {
-              const srcRaw = rawDaysInput[idx] as Record<string, unknown> | undefined;
-              const srcHasActs = Boolean(srcRaw && Array.isArray(srcRaw.activities) && srcRaw.activities.length > 0);
-              const isPlaceholder = day.activities.length === 1 && /自由安排（待补充）/.test(day.activities[0]?.title || '');
-              if (!srcHasActs && isPlaceholder && origContent.days[idx]) {
-                return origContent.days[idx];
-              }
-              return day;
-            });
-            let finalContent: PlannerContent = { ...normalized, days: mergedDays };
-            if (!finalContent.unvisitedHighlights?.length && origContent.unvisitedHighlights?.length) {
-              const carried = normalizeMobileUnvisitedHighlights(
-                origContent.unvisitedHighlights,
-                finalContent.cities?.[0]?.name || origContent.request.destination || '',
-                finalContent.days,
-              );
-              if (carried.length) finalContent.unvisitedHighlights = carried;
+            const retryRes = await callMobileModel(sys, retryMsg, { maxTokens: 10000, jsonMode: true });
+            const retryParsed = extractJsonObject<ChatRevisionJson>(retryRes.text);
+            const retryBuilt = tryBuildRevisionFromParsed(retryParsed, origContent);
+            if (retryBuilt && retryBuilt.daysChanged) {
+              built = retryBuilt;
             }
-            finalContent = preserveExistingPhotos(finalContent, origContent);
-            return {
-              action: 'revision',
-              summary: String(parsed.summary || '已按要求调整行程'),
-              content: finalContent,
-              baseVersion,
-              scopeId,
-            } as unknown as T;
           } catch {
-            // 修订内容未通过结构校验时，若是原始 JSON 片段则明确报错而非把 JSON 丢给用户
-            if (looksLikeRawJson(res.text)) {
-              throw new Error('AI 返回的修改内容格式不完整，未应用到行程，请重试（建议按单天或单张卡片微调）');
-            }
+            // keep original check below
           }
         }
+
+        if (built && built.daysChanged) {
+          return {
+            action: 'revision',
+            summary: built.summary,
+            content: built.content,
+            baseVersion,
+            scopeId,
+          } as unknown as T;
+        }
+
+        throw new Error('AI 仅返回了文字说明，未生成可写入「每日行程」的具体日程，未应用到行程。请重试或直接指定具体某一天（如“补全第5天行程”）');
       }
 
       const cleanAnswer = String(parsed.answer ?? parsed.reply ?? parsed.summary ?? '').trim();
@@ -4068,7 +4508,14 @@ async function locateSingleMobilePlace(
     const title = String(payload.title ?? '').trim();
     const city = String(payload.city ?? '').trim();
     const location = String(payload.location ?? '').trim();
-    const photo = await searchMobilePlacePhoto(city, title, location);
+    const forceRefresh = Boolean(payload.forceRefresh);
+    const excludeUrl = String(payload.excludeUrl ?? '').trim();
+    const cacheKey = `${city}|${title}`;
+    let photo = forceRefresh ? null : (mobilePhotoCache.get(cacheKey) ?? null);
+    if (!photo) {
+      photo = await searchMobilePlacePhoto(city, title, location, { forceRefresh, excludeUrl });
+      if (photo) mobilePhotoCache.set(cacheKey, photo);
+    }
     return {
       photo,
       queryLabel: [city, title].filter(Boolean).join(' '),
@@ -4081,33 +4528,50 @@ async function locateSingleMobilePlace(
     const places = Array.isArray(payload.places)
       ? (payload.places as Array<{ key?: string; name?: string; city?: string }>)
       : [];
-    // 若整份行程都在同一省份（例如全部在海南岛），以此省边界作为全局兜底，防止某个未标市/县名的小景点漂移到外省
+    const tripCities = Array.isArray(payload.tripCities)
+      ? (payload.tripCities as unknown[]).map((c) => String(c ?? '').trim()).filter(Boolean)
+      : [];
+    const tripDestination = String(payload.tripDestination ?? '').trim();
+    const isRetry = Boolean(payload.retry);
+    // 结合整份行程的途经城市/目的地解析省份边界，即使单点逐个查询也始终知道行程所在省份（如海南/海口）
     const detectedProvinces = new Map<string, { bounds: MobileGeoBounds; count: number }>();
-    for (const p of places) {
-      const b = resolveMobileProvinceBounds(String(p?.city ?? ''), String(p?.name ?? ''));
+    const addProvinceHint = (cityText: string, placeName = '') => {
+      const b = resolveMobileProvinceBounds(cityText, placeName);
       if (b) {
         const cur = detectedProvinces.get(b.provinceCode);
         if (cur) cur.count += 1;
         else detectedProvinces.set(b.provinceCode, { bounds: b, count: 1 });
       }
-    }
+    };
+    for (const c of tripCities) addProvinceHint(c);
+    if (tripDestination) addProvinceHint(tripDestination);
+    for (const p of places) addProvinceHint(String(p?.city ?? ''), String(p?.name ?? ''));
     const tripFallbackBounds = detectedProvinces.size === 1
       ? [...detectedProvinces.values()][0].bounds
-      : null;
+      : (detectedProvinces.size > 1
+        ? [...detectedProvinces.values()].sort((a, b) => b.count - a.count)[0].bounds
+        : null);
 
-    const positions: Array<Awaited<ReturnType<typeof locateSingleMobilePlace>>> = [];
-    for (const p of places) {
-      positions.push(
-        await locateSingleMobilePlace(
-          {
-            key: String(p?.key ?? ''),
-            name: String(p?.name ?? ''),
-            city: String(p?.city ?? ''),
-          },
-          tripFallbackBounds,
-        ),
-      );
-    }
+    // 2 路温和并发 + 内存缓存（点击重试时绕过旧缓存强制重查）
+    const positions = await runWithConcurrency(places, 2, async (p) => {
+      const key = String(p?.key ?? '');
+      const name = String(p?.name ?? '').trim();
+      const city = String(p?.city ?? '').trim() || tripCities[0] || '';
+      const cacheKey = `${tripFallbackBounds?.provinceCode || ''}|${city}|${name}`;
+      const cached = isRetry ? undefined : mobileGeoCache.get(cacheKey);
+      if (cached && cached.status === 'located') {
+        return { ...cached, key };
+      }
+      const res = await locateSingleMobilePlace({ key, name, city }, tripFallbackBounds);
+      if (res.status === 'located') {
+        mobileGeoCache.set(cacheKey, res);
+        if (mobileGeoCache.size > 400) {
+          const firstKey = mobileGeoCache.keys().next().value;
+          if (firstKey) mobileGeoCache.delete(firstKey);
+        }
+      }
+      return res;
+    });
 
     // 跨点离群坐标校验：同省行程若极个别点偏离主聚集区超过 450km，判为误标并改为待标点，避免路线横跨外省
     const located = positions.filter((pos) => pos.status === 'located' && Number.isFinite(pos.latitude) && Number.isFinite(pos.longitude));

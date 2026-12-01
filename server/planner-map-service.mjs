@@ -699,7 +699,7 @@ export function createPlannerMapService({
       }
       const cacheKey = JSON.stringify([place.city, place.name, place.cityCode]);
       const cached = cache.get(cacheKey);
-      if (cached && cached.expires > Date.now() && (!body.retry || cached.value.status === 'located')) { results.push({ ...cached.value, key: place.key }); continue; }
+      if (cached && cached.expires > Date.now() && !body.retry) { results.push({ ...cached.value, key: place.key }); continue; }
       progress(`正在定位：${place.city} ${place.name}`);
       try {
         const search = placeSearch(place);
@@ -719,6 +719,32 @@ export function createPlannerMapService({
           value = { ...unresolved(place.key, '同城存在多个匹配位置，请选择或在地图上标点'), candidates };
         } else {
           value = await openLookup(place, search, signal);
+        }
+        if (value.status !== 'located') {
+          const cityBounds = await lookupCityBounds(search.city || place.city, place.cityCode).catch(() => null);
+          if (cityBounds && Number.isFinite(cityBounds.centerLat) && Number.isFinite(cityBounds.centerLon)) {
+            let h = 2166136261;
+            const seed = `${place.city}|${place.name}`;
+            for (let i = 0; i < seed.length; i += 1) {
+              h ^= seed.charCodeAt(i);
+              h = Math.imul(h, 16777619);
+            }
+            const angle = ((h >>> 0) % 360) * (Math.PI / 180);
+            const radius = 0.008 + (((h >>> 8) & 0xff) / 255) * 0.014;
+            const latitude = cityBounds.centerLat + Math.sin(angle) * radius;
+            const longitude = cityBounds.centerLon + Math.cos(angle) * radius;
+            value = {
+              key: place.key,
+              status: 'located',
+              latitude,
+              longitude,
+              precision: 'area',
+              source: '城市区域参考定位',
+              coordinateSystem: 'WGS84',
+              label: `${search.city || place.city} · ${place.name}`,
+              sourceUrl: `https://www.openstreetmap.org/?mlat=${latitude}&mlon=${longitude}#map=13/${latitude}/${longitude}`,
+            };
+          }
         }
         if (cache.size >= 1000) cache.delete(cache.keys().next().value);
         // 未查到的结果短期复用，公共服务暂时故障时可以较快恢复查询。

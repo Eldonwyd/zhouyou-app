@@ -183,9 +183,15 @@ export default function PlannerMap({ content, hotels = {}, wishlist = [], savedP
     setError('');
     setNotice('');
     setStage('正在匹配行程地点');
+    const tripCities = content.cities.map((c) => c.name).filter(Boolean);
+    const tripDestination = content.request.destination || '';
     const pending = (JSON.parse(query) as typeof places).filter((place) => {
       const position = savedRef.current[place.key];
-      return !position || (position.status !== 'located' && (retry > 0 || position.lookupVersion !== PLANNER_MAP_LOOKUP_VERSION));
+      if (!position) return true;
+      // 手动在地图上点选确认的坐标始终保留；其余旧版本或手动点击「重试定位与地图」时强制按新边界重查。
+      if (position.source === '手动确认') return false;
+      if (retry > 0) return true;
+      return position.lookupVersion !== PLANNER_MAP_LOOKUP_VERSION;
     });
     if (!pending.length) { setStage(''); return; }
     // 逐地点保存，关闭地图不会取消；计划切换时已完成的坐标也不会丢失。
@@ -197,7 +203,7 @@ export default function PlannerMap({ content, hotels = {}, wishlist = [], savedP
         let result;
         try {
           result = await plannerApi<{ positions: PlannerMapPosition[]; notice: string; tileUrl: string }>(
-            'map', { places: [place], retry: retry > 0 }, controller.signal, () => {});
+            'map', { places: [place], tripCities, tripDestination, retry: retry > 0 }, controller.signal, () => {});
         } catch (failure) {
           if (controller.signal.aborted) throw failure;
           result = { positions: [{ key: place.key, status: 'unresolved' as const,

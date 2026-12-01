@@ -393,7 +393,7 @@ function PlacePhoto({
     const timer = window.setInterval(() => setElapsedSeconds(Math.floor((Date.now() - startedAt) / 1000)), 1000);
     return () => window.clearInterval(timer);
   }, [busy]);
-  async function retry() {
+  async function retry(manual = false) {
     if (isWebTourMode()) {
       setMessage('在线体验模式暂不支持联网抓取实拍配图，请下载客户端体验');
       return;
@@ -406,18 +406,26 @@ function PlacePhoto({
     setBusy(true);
     setElapsedSeconds(0);
     setQueued(false);
-    setPhotoStage('正在查找小红书实拍照片');
+    setPhotoStage('正在查找实景照片');
     setMessage('');
     try {
       const result = await plannerApi<{ photo: PlannerPhoto | null; message?: string; queryLabel?: string }>(
         'photo',
-        { title, city, ...(location ? { location } : {}), stream: true, ...(date ? { date } : {}) },
+        {
+          title,
+          city,
+          ...(location ? { location } : {}),
+          stream: true,
+          ...(date ? { date } : {}),
+          ...(manual ? { forceRefresh: true, ...(photo?.url ? { excludeUrl: photo.url } : {}) } : {}),
+        },
         signal,
         (stage) => { if (controller.current === currentRequest && !signal.aborted) setPhotoStage(stage); },
       );
       if (controller.current !== currentRequest || signal.aborted) return;
       if (result.photo) {
         setFailed(false);
+        setFallbackIndex(0);
         onResolved(result.photo);
       } else setMessage([
         result.queryLabel ? `暂未取得参考照片：${result.queryLabel}` : `暂未取得参考照片：${city} · ${title}`,
@@ -474,7 +482,7 @@ function PlacePhoto({
             className="text-button"
             type="button"
             disabled={busy}
-            onClick={() => void retry()}
+            onClick={() => void retry(true)}
           >
             {busy ? '查找中…' : '重新查找照片'}
           </button>
@@ -485,8 +493,8 @@ function PlacePhoto({
         {!busy && message && <small role="status" className="planner-photo-message">{message}</small>}
         {photo?.assetId && localUrl && <small className="planner-photo-status">已保存到本地 · 参考照片，具体机位与拍摄月份未确认</small>}
         <div className="planner-photo-links">
-          {photo && !failed && <button className="text-button" type="button" disabled={busy} onClick={() => void retry()}>
-            {busy ? '查找中…' : '按小红书优先重新查找'}
+          {photo && !failed && <button className="text-button" type="button" disabled={busy} onClick={() => void retry(true)}>
+            {busy ? '查找中…' : '重新查找照片'}
           </button>}
           {busy && <button className="text-button" type="button" onClick={() => controller.current?.abort()}>取消查找</button>}
           <a
@@ -3927,7 +3935,35 @@ export default function PlannerWorkspace(props: PlannerWorkspaceProps) {
               </details>
               </div>
               <div className="planner-workbench">
-                <div className="planner-itinerary">
+                <div className="planner-itinerary" aria-label="每日行程">
+                  <div className="planner-itinerary-header">
+                    <div className="planner-itinerary-header-main">
+                      <h2 className="planner-itinerary-title">每日行程</h2>
+                      <span className="planner-itinerary-count">
+                        共 {activePlan.content.days.length} 天 · D1–D{activePlan.content.days.length}
+                      </span>
+                    </div>
+                    {activePlan.content.days.length > 0 && (() => {
+                      const allCollapsed = activePlan.content.days.every(
+                        (d) => Boolean(collapsedDays[`${activePlan.id}:${d.date}`]),
+                      );
+                      return (
+                        <button
+                          type="button"
+                          className="planner-itinerary-toggle-all"
+                          onClick={() => {
+                            const nextState: Record<string, boolean> = { ...collapsedDays };
+                            for (const d of activePlan.content.days) {
+                              nextState[`${activePlan.id}:${d.date}`] = !allCollapsed;
+                            }
+                            setCollapsedDays(nextState);
+                          }}
+                        >
+                          {allCollapsed ? '全部展开' : '全部收起'}
+                        </button>
+                      );
+                    })()}
+                  </div>
                   {activePlan.content.days.map((day, dayIndex) => {
                     const bookedHotel = hotelBookingForDay(activePlan, day.date);
                     const dayKey = `${activePlan.id}:${day.date}`;
