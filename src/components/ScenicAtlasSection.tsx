@@ -63,6 +63,7 @@ export default function ScenicAtlasSection({
   const [expandedProvinces, setExpandedProvinces] = useState<Record<string, boolean>>({});
   const sectionRef = useRef<HTMLElement>(null);
   const provRefs = useRef<Record<string, HTMLDivElement | null>>({});
+  const lastFocusKeyRef = useRef<string>('');
 
   useEffect(() => {
     const sync = () => setManual(readScenicManualMap());
@@ -74,18 +75,24 @@ export default function ScenicAtlasSection({
     () => resolveScenicProgress({ aiPlans, places, entries, manual }),
     [aiPlans, places, entries, manual],
   );
+  const reportByProvinceRef = useRef(report.byProvince);
+  reportByProvinceRef.current = report.byProvince;
 
   const visitedProvinceSet = useMemo(
     () => new Set(marks.filter((m) => m.visited).map((m) => String(m.provinceCode || ''))),
     [marks],
   );
 
-  // 从地图页点击某省名胜进度卡跳转时，自动展开对应省份并平滑滚动过去
+  // 从地图页点击某省名胜进度卡跳转时，仅在该次跳转触发一次自动展开并平滑滚动，避免点亮景区后重复跳回顶部
   useEffect(() => {
     if (!focusProvinceCode) return;
+    const focusKey = `${focusProvinceCode}:${focusProvinceToken}`;
+    if (lastFocusKeyRef.current === focusKey) return;
+    lastFocusKeyRef.current = focusKey;
+
     setVisitFilter('all');
     setQuery('');
-    const prov = report.byProvince.get(focusProvinceCode);
+    const prov = reportByProvinceRef.current.get(focusProvinceCode);
     if (prov && prov.fiveATotal === 0 && prov.heritageTotal > 0) {
       setTab('heritage');
       setHeritageSub('all');
@@ -98,7 +105,7 @@ export default function ScenicAtlasSection({
       target?.scrollIntoView({ behavior: 'smooth', block: 'start' });
     }, 120);
     return () => window.clearTimeout(timer);
-  }, [focusProvinceCode, focusProvinceToken, report.byProvince]);
+  }, [focusProvinceCode, focusProvinceToken]);
 
   const filteredProvinces = useMemo(() => {
     const q = query.trim().toLowerCase();
@@ -321,7 +328,7 @@ export default function ScenicAtlasSection({
       {filteredProvinces.length > 0 ? (
         <div className="scenic-province-list">
           {filteredProvinces.map((prov) => {
-            const isOpen = Boolean(expandedProvinces[prov.provinceCode] || query.trim() || focusProvinceCode === prov.provinceCode);
+            const isOpen = Boolean(expandedProvinces[prov.provinceCode] || query.trim());
             const provPct = pct(prov.visitedInTab, prov.totalInTab);
             const accent = provinceColor(prov.provinceCode);
             return (

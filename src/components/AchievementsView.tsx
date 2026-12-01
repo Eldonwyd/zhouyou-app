@@ -205,6 +205,7 @@ export default function AchievementsView({
   const [linkedEntryId, setLinkedEntryId] = useState('');
   const [imageName, setImageName] = useState('');
   const [roadmapExpanded, setRoadmapExpanded] = useState(false);
+  const [intimacyExpanded, setIntimacyExpanded] = useState(true);
   const [badgeWallExpanded, setBadgeWallExpanded] = useState(false);
   const imageInputRef = useRef<HTMLInputElement>(null);
 
@@ -466,38 +467,86 @@ export default function AchievementsView({
         const activeBonds = intimacyBonds.filter((b) => b.status === 'active');
         if (!activeBonds.length) return null;
         const maxShared = Math.max(0, ...activeBonds.map((b) => b.sharedVisitedCount || 0));
+        const relationTone: Record<string, string> = {
+          couple: 'rose',
+          family: 'mint',
+          soulmate: 'sky',
+          bestie: 'lilac',
+        };
         const socialBadges = [
-          { id: 'intimate-first', emoji: '💞', title: '初次绑定同行', unlocked: activeBonds.length >= 1, hint: `已绑定 ${activeBonds.length} 位亲密旅伴` },
-          { id: 'intimate-five', emoji: '🗺️', title: '携手五城', unlocked: maxShared >= 5, hint: maxShared >= 5 ? `与旅伴共同点亮 ${maxShared} 座城市` : `与亲密旅伴共同去过 5 城解锁（当前 ${maxShared}/5）` },
-          { id: 'intimate-ten', emoji: '🏆', title: '携手十城', unlocked: maxShared >= 10, hint: maxShared >= 10 ? `与旅伴共同点亮 ${maxShared} 座城市` : `与亲密旅伴共同去过 10 城解锁（当前 ${maxShared}/10）` },
+          { id: 'intimate-first', emoji: '💞', tone: 'rose', title: '初次绑定同行', unlocked: activeBonds.length >= 1, hint: `已绑定 ${activeBonds.length} 位亲密旅伴` },
+          { id: 'intimate-five', emoji: '🗺️', tone: 'sky', title: '携手五城', unlocked: maxShared >= 5, hint: maxShared >= 5 ? `与旅伴共同点亮 ${maxShared} 座城市` : `与亲密旅伴共同去过 5 城解锁（当前 ${maxShared}/5）` },
+          { id: 'intimate-ten', emoji: '🏆', tone: 'amber', title: '携手十城', unlocked: maxShared >= 10, hint: maxShared >= 10 ? `与旅伴共同点亮 ${maxShared} 座城市` : `与亲密旅伴共同去过 10 城解锁（当前 ${maxShared}/10）` },
           ...activeBonds.slice(0, 4).map((b) => ({
             id: `bond-${b.id}`,
             emoji: RELATION_META[b.relationType].emoji,
+            tone: relationTone[b.relationType] || 'lilac',
             title: `${RELATION_META[b.relationType].badgeTitle} · ${b.peer.nickname}`,
             unlocked: true,
             hint: `${b.customLabel || RELATION_META[b.relationType].label} · 共同点亮 ${b.sharedVisitedCount} 城${b.anniversaryDate ? ` · 纪念日 ${b.anniversaryDate}` : ''}`,
           })),
         ];
+        const unlockedSocialCount = socialBadges.filter((sb) => sb.unlocked).length;
         return (
-          <section className="card warm-badges intimacy-achievements-card">
-            <div className="card-heading">
+          <section className={`card warm-badges intimacy-achievements-card${intimacyExpanded ? ' is-expanded' : ' is-collapsed'}`}>
+            <div className="card-heading intimacy-card-heading">
               <div>
                 <h2>{t('亲密同行徽章', 'Companion & Intimacy Badges')}</h2>
                 <p className="muted">{t('在「同行旅伴」绑定情侣、家人、挚友或闺蜜并共同点亮城市后自动解锁。', 'Unlocked automatically by bonding with companions and lighting shared cities.')}</p>
               </div>
+              <div className="intimacy-heading-actions">
+                <span className="badge-wall-counter">
+                  {t(`已点亮 ${unlockedSocialCount} / ${socialBadges.length}`, `${unlockedSocialCount} / ${socialBadges.length}`)}
+                </span>
+                <button
+                  type="button"
+                  className="intimacy-collapse-btn"
+                  aria-expanded={intimacyExpanded}
+                  aria-controls="intimacy-badge-grid"
+                  onClick={() => setIntimacyExpanded((prev) => !prev)}
+                >
+                  <span>{intimacyExpanded ? t('收起', 'Collapse') : t('展开', 'Expand')}</span>
+                  <svg className="intimacy-collapse-chevron" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+                    <path d="M4.2 6.2 8 10l3.8-3.8" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round" />
+                  </svg>
+                </button>
+              </div>
             </div>
-            <div className="badge-grid">
-              {socialBadges.map((sb) => (
-                <div key={sb.id} className={`badge-card preset-badge ${sb.unlocked ? 'is-unlocked' : 'locked'}`}>
-                  <span className={`badge-status-pill ${sb.unlocked ? 'is-done' : ''}`}>
-                    {sb.unlocked ? '已点亮 ✦' : '待解锁'}
-                  </span>
-                  <div className="badge-art custom-badge-art" style={{ fontSize: 34 }}>{sb.emoji}</div>
-                  <h3>{sb.title}</h3>
-                  <p>{sb.hint}</p>
-                </div>
-              ))}
-            </div>
+            {intimacyExpanded ? (
+              <div id="intimacy-badge-grid" className="badge-grid">
+                {socialBadges.map((sb) => (
+                  <div key={sb.id} className={`badge-card preset-badge intimacy-badge-card ${sb.unlocked ? 'is-unlocked' : 'locked'}`} data-tone={sb.tone}>
+                    <span className={`badge-status-pill ${sb.unlocked ? 'is-done' : ''}`}>
+                      {sb.unlocked ? '已点亮 ✦' : '待解锁'}
+                    </span>
+                    <div className="badge-art custom-badge-art intimacy-badge-art">{sb.emoji}</div>
+                    <h3>{sb.title}</h3>
+                    <p>{sb.hint}</p>
+                  </div>
+                ))}
+              </div>
+            ) : (
+              <button
+                type="button"
+                id="intimacy-badge-grid"
+                className="intimacy-collapsed-strip"
+                onClick={() => setIntimacyExpanded(true)}
+              >
+                <span className="intimacy-mini-medals" aria-hidden="true">
+                  {socialBadges.map((sb) => (
+                    <span
+                      key={sb.id}
+                      className={`intimacy-mini-medal${sb.unlocked ? '' : ' is-locked'}`}
+                      data-tone={sb.tone}
+                      title={sb.title}
+                    >
+                      {sb.emoji}
+                    </span>
+                  ))}
+                </span>
+                <span className="intimacy-collapsed-hint">{t(`点击展开全部 ${socialBadges.length} 枚同行徽章`, `Tap to view all ${socialBadges.length} badges`)}</span>
+              </button>
+            )}
           </section>
         );
       })()}

@@ -63,6 +63,10 @@ export const onRequest = withApiHandler(async (context) => {
 
   // POST /api/auth/check-nickname
   if (method === 'POST' && action === 'check-nickname') {
+    const rlNick = await checkRateLimit(db, `nick:1m:${ip}`, 30, 60);
+    if (!rlNick.allowed) {
+      return errorResponse(request, 429, `检测过于频繁，请 ${rlNick.retryAfter} 秒后再试`, 'RATE_LIMITED', { retryAfter: rlNick.retryAfter });
+    }
     const body = await readJsonBody(request, 8192);
     const parsed = normalizeNickname(body.nickname);
     if (!parsed) {
@@ -80,9 +84,10 @@ export const onRequest = withApiHandler(async (context) => {
 
   // POST /api/auth/register
   if (method === 'POST' && action === 'register') {
-    const rl = await checkRateLimit(db, `reg:${ip}`, 12, 3600);
-    if (!rl.allowed) {
-      return errorResponse(request, 429, `操作过于频繁，请 ${rl.retryAfter} 秒后再试`, 'RATE_LIMITED');
+    // 第一层 IP 防护：1 分钟内防高频刷接口（不误伤正常用户偶发输错昵称/密码）
+    const rlReq = await checkRateLimit(db, `reg:req1m:${ip}`, 5, 60);
+    if (!rlReq.allowed) {
+      return errorResponse(request, 429, `注册请求过于频繁，请 ${rlReq.retryAfter} 秒后再试`, 'RATE_LIMITED', { retryAfter: rlReq.retryAfter });
     }
     const body = await readJsonBody(request, 16384);
     const phone = normalizePhone(body.phone);
@@ -130,7 +135,21 @@ export const onRequest = withApiHandler(async (context) => {
     }
     const dupNick = await db.prepare('SELECT id FROM users WHERE nickname_norm = ?').bind(nicknameParsed.norm).first();
     if (dupNick) {
-      return errorResponse(request, 409, '该昵称已被占用，请换一个独特昵称', 'NICKNAME_EXISTS');
+      return errorResponse(request, 409, '该昵称已被占用，换一个独特昵称', 'NICKNAME_EXISTS');
+    }
+
+    // 第二层 IP 防护：同一 IP 严格注册账号上限（1 分钟最多 2 个 / 1 小时最多 6 个 / 24 小时最多 12 个）
+    const rl1m = await checkRateLimit(db, `reg:1m:${ip}`, 2, 60);
+    if (!rl1m.allowed) {
+      return errorResponse(request, 429, `同一网络 1 分钟内注册次数已达上限，请 ${rl1m.retryAfter} 秒后再试`, 'RATE_LIMITED', { retryAfter: rl1m.retryAfter });
+    }
+    const rl1h = await checkRateLimit(db, `reg:1h:${ip}`, 6, 3600);
+    if (!rl1h.allowed) {
+      return errorResponse(request, 429, `同一网络 1 小时内注册次数过多，请 ${rl1h.retryAfter} 秒后再试`, 'RATE_LIMITED', { retryAfter: rl1h.retryAfter });
+    }
+    const rl1d = await checkRateLimit(db, `reg:1d:${ip}`, 12, 86400);
+    if (!rl1d.allowed) {
+      return errorResponse(request, 429, '同一网络今日注册次数已达上限，请明日再试', 'RATE_LIMITED', { retryAfter: rl1d.retryAfter });
     }
 
     const userId = createId('usr');
@@ -178,9 +197,13 @@ export const onRequest = withApiHandler(async (context) => {
 
   // POST /api/auth/login
   if (method === 'POST' && action === 'login') {
+    const rl1m = await checkRateLimit(db, `login:1m:${ip}`, 10, 60);
+    if (!rl1m.allowed) {
+      return errorResponse(request, 429, `登录尝试过于频繁，请 ${rl1m.retryAfter} 秒后再试`, 'RATE_LIMITED', { retryAfter: rl1m.retryAfter });
+    }
     const rl = await checkRateLimit(db, `login:${ip}`, 30, 900);
     if (!rl.allowed) {
-      return errorResponse(request, 429, `登录尝试过多，请 ${rl.retryAfter} 秒后再试`, 'RATE_LIMITED');
+      return errorResponse(request, 429, `登录尝试过多，请 ${rl.retryAfter} 秒后再试`, 'RATE_LIMITED', { retryAfter: rl.retryAfter });
     }
     const body = await readJsonBody(request, 8192);
     const identifier = String(body.identifier || body.phone || body.email || '').trim();

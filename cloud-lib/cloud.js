@@ -196,18 +196,23 @@ export function handleOptions(request) {
   });
 }
 
-export function jsonResponse(request, status, payload) {
+export function jsonResponse(request, status, payload, extraHeaders = {}) {
   return new Response(JSON.stringify(payload), {
     status,
     headers: {
       ...corsHeaders(request),
       'Content-Type': 'application/json; charset=utf-8',
+      ...extraHeaders,
     },
   });
 }
 
 export function errorResponse(request, status, error, code = 'ERROR', extra = {}) {
-  return jsonResponse(request, status, { ok: false, error, code, ...extra });
+  const extraHeaders = {};
+  if (status === 429 && Number.isFinite(Number(extra?.retryAfter))) {
+    extraHeaders['Retry-After'] = String(Math.max(1, Math.ceil(Number(extra.retryAfter))));
+  }
+  return jsonResponse(request, status, { ok: false, error, code, ...extra }, extraHeaders);
 }
 
 export async function readJsonBody(request, maxBytes = 2 * 1024 * 1024) {
