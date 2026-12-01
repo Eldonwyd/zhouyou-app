@@ -22,13 +22,13 @@ async function compressScreenshotForParse(file: File): Promise<string> {
   if (!file.type.startsWith('image/')) throw new Error('请拖入或选择图片格式的订单截图');
   const bitmap = await createImageBitmap(file);
   try {
-    const maxEdge = 1500;
+    const maxEdge = 1800;
     const scale = Math.min(1, maxEdge / Math.max(bitmap.width, bitmap.height));
     const canvas = document.createElement('canvas');
     canvas.width = Math.max(1, Math.round(bitmap.width * scale));
     canvas.height = Math.max(1, Math.round(bitmap.height * scale));
     canvas.getContext('2d')?.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
-    const blob = await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, 'image/jpeg', 0.86));
+    const blob = await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, 'image/jpeg', 0.92));
     if (!blob) throw new Error('截图压缩失败，请重试');
     return await new Promise<string>((resolve, reject) => {
       const reader = new FileReader();

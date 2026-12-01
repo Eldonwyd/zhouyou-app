@@ -1707,12 +1707,12 @@ ${JSON.stringify(summaryInput)}
       }
       progress(`正在用 ${chatModel.label} 解析订单文字`);
       usedLabel = `本机离线 OCR + ${chatModel.label}`;
-      const prompt = `以下是一张 12306 / 携程 / 飞猪 / 美团 / 酒店 / 航司 / 门票订单截图经本地 OCR 识别出的原始文字（按视觉从上到下、从左到右排列，偶有轻微错别字请结合常识校正）：
+      const prompt = `以下是一张 12306 / 携程 / 飞猪 / 美团 / 纸质火车票（蓝色磁介质报销凭证/纪念票或红色纸质车票）/ 酒店 / 航司 / 门票图片经本地 OCR 识别出的原始文字（按视觉从上到下、从左到右排列，偶有轻微错别字请结合常识校正）：
 ---
 ${clip(ocr.text, 6000)}
 ---
 参考本次行程上下文（用于补全缺失的年份或城市）：${contextJson}
-请从中提取所有车次、航班、酒店住宿或门票预订信息。
+请从中提取所有车次、航班、酒店住宿或门票预订信息。纸质火车票常见“出发站 车次 到达站”、“YYYY年MM月DD日 HH:mm开”、“X车XX号”、“二等座/一等座/硬卧”、“X检票口”等字段，请将席别、座位与检票口整理进 seatOrRoom。
 ${schemaSpec}`;
       return chatModel.chat({
         system: `你是精准的旅行订单票据信息提取助手，当前时间：${dateNow()}。只输出合法 JSON 对象，不要 Markdown 代码围栏。`,
@@ -1727,7 +1727,7 @@ ${schemaSpec}`;
 
     if (visionModel.configured && visionModel.vision !== false) {
       progress(`正在用 ${visionModel.label} 识别订单截图`);
-      const prompt = `请仔细读取这张 12306 / 携程 / 飞猪 / 美团 / 酒店 / 航司 / 门票订单截图，提取其中所有车次、航班、酒店住宿或门票预订信息。
+      const prompt = `请仔细读取这张 12306 / 携程 / 飞猪 / 美团 / 纸质火车票（蓝色磁介质报销凭证/纪念票或红色纸质车票）/ 酒店 / 航司 / 门票图片，提取其中所有车次、航班、酒店住宿或门票预订信息。纸质火车票请准确提取出发站、到达站、车次、日期、发车时刻（如 11:56开）、票价、席别、座位号与检票口（整理进 seatOrRoom）。
 参考本次行程上下文（用于补全缺失的年份或城市）：${contextJson}
 ${schemaSpec}`;
       try {

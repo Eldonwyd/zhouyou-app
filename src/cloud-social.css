@@ -4711,6 +4711,148 @@
   background: color-mix(in srgb, var(--style-accent, #c57d3b) 10%, transparent);
 }
 
+.themed-date-mode-bar {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 4px;
+  padding: 3px;
+  margin-top: 10px;
+  border-radius: 12px;
+  background: color-mix(in srgb, var(--line, #e6d8cc) 38%, transparent);
+}
+.themed-date-mode-tab {
+  border: 0;
+  background: transparent;
+  color: var(--muted, #877971);
+  font-size: 12.5px;
+  font-weight: 600;
+  padding: 6px 10px;
+  border-radius: 9px;
+  cursor: pointer;
+  transition: background-color 0.16s ease, color 0.16s ease, box-shadow 0.16s ease;
+}
+.themed-date-mode-tab:hover:not(.is-active) {
+  color: var(--ink, #2e2420);
+}
+.themed-date-mode-tab.is-active {
+  background: var(--surface, #fff);
+  color: var(--style-accent, var(--warm-green, #c57d3b));
+  box-shadow: 0 2px 6px rgba(16, 12, 10, 0.08);
+}
+
+.themed-date-cal-stage {
+  margin: 10px 0 8px;
+  user-select: none;
+}
+.themed-date-cal-nav {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  margin-bottom: 8px;
+}
+.themed-date-cal-nav-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+.themed-date-cal-nav-btn {
+  width: 30px;
+  height: 30px;
+  border-radius: 9px;
+  border: 1px solid color-mix(in srgb, var(--line-strong, var(--line, #e6d8cc)) 80%, transparent);
+  background: transparent;
+  color: var(--ink, #2e2420);
+  font-size: 15px;
+  line-height: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  transition: background-color 0.14s ease, border-color 0.14s ease, color 0.14s ease;
+}
+.themed-date-cal-nav-btn:hover {
+  border-color: var(--style-accent, var(--warm-green, #c57d3b));
+  background: color-mix(in srgb, var(--style-accent, var(--warm-green, #c57d3b)) 10%, transparent);
+  color: var(--style-accent, var(--warm-green, #c57d3b));
+}
+.themed-date-cal-month-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 5px 12px;
+  border-radius: 999px;
+  border: 1px solid transparent;
+  background: color-mix(in srgb, var(--style-accent, var(--warm-green, #c57d3b)) 9%, transparent);
+  color: var(--ink, #2e2420);
+  font-size: 13.5px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  cursor: pointer;
+  transition: background-color 0.14s ease, border-color 0.14s ease;
+}
+.themed-date-cal-month-btn:hover {
+  border-color: color-mix(in srgb, var(--style-accent, var(--warm-green, #c57d3b)) 35%, transparent);
+  background: color-mix(in srgb, var(--style-accent, var(--warm-green, #c57d3b)) 15%, transparent);
+}
+.themed-date-cal-month-caret {
+  font-size: 11px;
+  color: var(--style-accent, var(--warm-green, #c57d3b));
+}
+.themed-date-cal-weekdays {
+  display: grid;
+  grid-template-columns: repeat(7, minmax(0, 1fr));
+  text-align: center;
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--muted, #877971);
+  margin-bottom: 4px;
+}
+.themed-date-cal-weekdays span {
+  padding: 4px 0;
+}
+.themed-date-cal-grid {
+  display: grid;
+  grid-template-columns: repeat(7, minmax(0, 1fr));
+  gap: 3px;
+}
+.themed-date-cal-day {
+  height: 36px;
+  border-radius: 10px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--ink, #2e2420);
+  font-size: 13.5px;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  transition: background-color 0.12s ease, color 0.12s ease, border-color 0.12s ease, transform 0.12s ease;
+}
+.themed-date-cal-day:hover:not(:disabled):not(.is-selected) {
+  background: color-mix(in srgb, var(--style-accent, var(--warm-green, #c57d3b)) 12%, transparent);
+}
+.themed-date-cal-day.is-outside {
+  color: color-mix(in srgb, var(--muted, #877971) 52%, transparent);
+}
+.themed-date-cal-day.is-today:not(.is-selected) {
+  border-color: color-mix(in srgb, var(--style-accent, var(--warm-green, #c57d3b)) 55%, transparent);
+  color: var(--style-accent, var(--warm-green, #c57d3b));
+  font-weight: 700;
+}
+.themed-date-cal-day.is-selected {
+  background: var(--style-accent, var(--warm-green, #c57d3b));
+  color: #fff;
+  font-weight: 700;
+  box-shadow: 0 4px 10px -3px color-mix(in srgb, var(--style-accent, var(--warm-green, #c57d3b)) 55%, transparent);
+}
+.themed-date-cal-day:disabled {
+  opacity: 0.3;
+  cursor: not-allowed;
+}
+
 .themed-date-wheel-stage {
   position: relative;
   height: 220px;
@@ -4743,10 +4885,15 @@
 .themed-date-wheel-col {
   height: 100%;
   overflow-y: auto;
-  scroll-snap-type: y mandatory;
+  scroll-snap-type: y proximity;
   -webkit-overflow-scrolling: touch;
   scrollbar-width: none;
   overscroll-behavior: contain;
+  cursor: grab;
+}
+.themed-date-wheel-col.is-dragging {
+  cursor: grabbing;
+  scroll-snap-type: none;
 }
 .themed-date-wheel-col::-webkit-scrollbar {
   display: none;
@@ -5329,23 +5476,328 @@
 }
 .ticket-kind-chip {
   border: 1px solid var(--line-strong, var(--line, #e5d4c6));
-  background: var(--surface, #fff);
+  background: color-mix(in srgb, var(--surface, #fff) 92%, transparent);
   color: var(--ink, #2e2420);
-  padding: 6px 12px;
+  padding: 7px 13px;
   border-radius: 999px;
   font-size: 13px;
   font-weight: 600;
   cursor: pointer;
   display: inline-flex;
   align-items: center;
-  gap: 5px;
-  transition: border-color 0.15s ease, background-color 0.15s ease, color 0.15s ease;
+  gap: 6px;
+  transition: border-color 0.18s ease, background-color 0.18s ease, color 0.18s ease, transform 0.16s ease, box-shadow 0.18s ease;
+}
+.ticket-kind-chip:hover {
+  border-color: color-mix(in srgb, var(--style-accent, #c57d3b) 55%, var(--line-strong, #d9c7b6));
+  transform: translateY(-1px);
 }
 .ticket-kind-chip.is-active {
   border-color: var(--style-accent, var(--warm-green, #c57d3b));
-  background: color-mix(in srgb, var(--style-accent, var(--warm-green, #c57d3b)) 14%, transparent);
+  background: linear-gradient(
+    135deg,
+    color-mix(in srgb, var(--style-accent, var(--warm-green, #c57d3b)) 16%, var(--surface, #fff)),
+    color-mix(in srgb, var(--style-accent, var(--warm-green, #c57d3b)) 8%, var(--surface, #fff))
+  );
   color: var(--style-accent, var(--warm-green, #c57d3b));
+  box-shadow: 0 3px 10px color-mix(in srgb, var(--style-accent, #c57d3b) 16%, transparent);
 }
+
+/* 精致版票据编辑器头部与智能识票区 */
+.ticket-editor-card.is-polished {
+  border: 1px solid color-mix(in srgb, var(--style-accent, #c57d3b) 24%, var(--line-strong, #e5d4c6));
+  box-shadow: 0 12px 30px rgba(46, 36, 32, 0.06);
+  border-radius: 20px;
+}
+.ticket-editor-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 14px;
+}
+.ticket-editor-head-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.ticket-editor-kicker {
+  font-size: 10.5px;
+  font-weight: 800;
+  letter-spacing: 0.12em;
+  color: var(--style-accent, #c57d3b);
+  opacity: 0.88;
+}
+.ticket-editor-head h3 {
+  margin: 0;
+  font-size: 18px;
+  line-height: 1.25;
+}
+.ticket-editor-close {
+  border: 1px solid var(--line-strong, #e2d3c4);
+  background: color-mix(in srgb, var(--surface, #fff) 80%, transparent);
+  color: var(--muted, #766558);
+  padding: 5px 12px;
+  border-radius: 999px;
+  font-size: 12.5px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background-color 0.15s ease, color 0.15s ease;
+}
+.ticket-editor-close:hover {
+  color: var(--ink, #2e2420);
+  background: color-mix(in srgb, var(--line, #e5d4c6) 35%, var(--surface, #fff));
+}
+
+.ticket-scan-zone {
+  position: relative;
+  border-radius: 16px;
+  border: 1.5px dashed color-mix(in srgb, var(--style-accent, #c57d3b) 45%, var(--line-strong, #d9c7b6));
+  background: linear-gradient(
+    135deg,
+    color-mix(in srgb, var(--style-accent, #c57d3b) 8%, var(--surface, #fff)),
+    color-mix(in srgb, var(--surface, #fff) 94%, transparent)
+  );
+  padding: 14px;
+  margin-bottom: 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  transition: border-color 0.2s ease, background-color 0.2s ease, box-shadow 0.2s ease;
+}
+.ticket-scan-zone.is-scanning {
+  border-style: solid;
+  border-color: var(--style-accent, #c57d3b);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--style-accent, #c57d3b) 14%, transparent);
+}
+.ticket-scan-zone.is-success {
+  border-style: solid;
+  border-color: color-mix(in srgb, #1f8a65 45%, var(--line-strong, #d9c7b6));
+  background: linear-gradient(
+    135deg,
+    color-mix(in srgb, #1f8a65 7%, var(--surface, #fff)),
+    color-mix(in srgb, var(--surface, #fff) 95%, transparent)
+  );
+}
+.ticket-scan-zone.is-error {
+  border-style: solid;
+  border-color: color-mix(in srgb, #dc4c3e 45%, var(--line-strong, #d9c7b6));
+}
+.ticket-scan-main {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+.ticket-scan-emblem {
+  width: 46px;
+  height: 46px;
+  border-radius: 13px;
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--style-accent, #c57d3b);
+  background: color-mix(in srgb, var(--style-accent, #c57d3b) 14%, var(--surface, #fff));
+  border: 1px solid color-mix(in srgb, var(--style-accent, #c57d3b) 24%, transparent);
+}
+.ticket-scan-thumb {
+  position: relative;
+  width: 72px;
+  height: 48px;
+  border-radius: 10px;
+  overflow: hidden;
+  flex: none;
+  border: 1px solid color-mix(in srgb, var(--style-accent, #c57d3b) 30%, var(--line-strong, #d9c7b6));
+  background: #f5efe7;
+  box-shadow: 0 3px 10px rgba(0, 0, 0, 0.08);
+}
+.ticket-scan-thumb img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+.ticket-scan-beam {
+  position: absolute;
+  left: 0;
+  right: 0;
+  height: 3px;
+  top: 0;
+  background: linear-gradient(90deg, transparent, var(--style-accent, #c57d3b), transparent);
+  box-shadow: 0 0 10px var(--style-accent, #c57d3b);
+  animation: zyTicketScanBeam 1.4s ease-in-out infinite;
+}
+@keyframes zyTicketScanBeam {
+  0%, 100% { transform: translateY(2px); opacity: 0.55; }
+  50% { transform: translateY(42px); opacity: 1; }
+}
+.ticket-scan-copy {
+  flex: 1 1 180px;
+  min-width: 0;
+}
+.ticket-scan-copy strong {
+  display: block;
+  font-size: 14px;
+  font-weight: 700;
+  color: var(--ink, #2e2420);
+  margin-bottom: 3px;
+}
+.ticket-scan-copy p {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--muted, #766558);
+}
+.ticket-scan-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+.ticket-scan-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  height: 36px;
+  padding: 0 13px;
+  border-radius: 11px;
+  font-size: 12.5px;
+  font-weight: 600;
+  cursor: pointer;
+  border: 1px solid var(--line-strong, #dccab9);
+  background: var(--surface, #fff);
+  color: var(--ink, #2e2420);
+  transition: transform 0.15s ease, box-shadow 0.15s ease, border-color 0.15s ease;
+}
+.ticket-scan-btn:hover:not(:disabled) {
+  transform: translateY(-1px);
+  border-color: var(--style-accent, #c57d3b);
+}
+.ticket-scan-btn.is-primary {
+  background: var(--style-accent, #c57d3b);
+  border-color: var(--style-accent, #c57d3b);
+  color: #fff;
+  box-shadow: 0 4px 12px color-mix(in srgb, var(--style-accent, #c57d3b) 28%, transparent);
+}
+.ticket-scan-btn:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
+}
+.ticket-scan-feedback {
+  border-radius: 12px;
+  padding: 10px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  font-size: 12.5px;
+}
+.ticket-scan-feedback.is-ok {
+  background: color-mix(in srgb, #1f8a65 10%, var(--surface, #fff));
+  border: 1px solid color-mix(in srgb, #1f8a65 26%, transparent);
+  color: #16664a;
+}
+.ticket-scan-feedback.is-fail {
+  background: color-mix(in srgb, #dc4c3e 9%, var(--surface, #fff));
+  border: 1px solid color-mix(in srgb, #dc4c3e 26%, transparent);
+  color: #b83227;
+}
+.ticket-scan-feedback-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-weight: 600;
+  line-height: 1.4;
+}
+.ticket-scan-feedback.is-fail small {
+  color: var(--muted, #766558);
+  font-size: 11.5px;
+  line-height: 1.45;
+}
+.ticket-scan-badges {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.ticket-scan-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 3px 9px;
+  border-radius: 999px;
+  font-size: 11.5px;
+  font-weight: 600;
+  background: var(--surface, #fff);
+  color: var(--ink, #2e2420);
+  border: 1px solid color-mix(in srgb, #1f8a65 25%, var(--line, #e5d4c6));
+}
+
+/* 起终点配对卡片 + 互换按钮 */
+.ticket-route-pair-card {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
+  align-items: end;
+  gap: 10px;
+  padding: 12px;
+  border-radius: 14px;
+  background: color-mix(in srgb, var(--style-accent, #c57d3b) 5%, var(--surface, #fff));
+  border: 1px solid color-mix(in srgb, var(--line-strong, #e2d3c4) 80%, transparent);
+}
+.ticket-route-pair-field {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+}
+.ticket-route-pair-field span {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--ink, #2e2420);
+}
+.ticket-route-swap-btn {
+  width: 36px;
+  height: 36px;
+  margin-bottom: 1px;
+  border-radius: 50%;
+  border: 1px solid color-mix(in srgb, var(--style-accent, #c57d3b) 35%, var(--line-strong, #dccab9));
+  background: var(--surface, #fff);
+  color: var(--style-accent, #c57d3b);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  flex: none;
+  transition: transform 0.2s ease, background-color 0.15s ease, box-shadow 0.15s ease;
+}
+.ticket-route-swap-btn:hover {
+  transform: rotate(180deg);
+  background: color-mix(in srgb, var(--style-accent, #c57d3b) 10%, var(--surface, #fff));
+  box-shadow: 0 3px 10px color-mix(in srgb, var(--style-accent, #c57d3b) 18%, transparent);
+}
+
+.ticket-pair-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1.25fr) minmax(0, 0.95fr);
+  gap: 12px;
+}
+
+.ticket-editor-divider {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin: 4px 0 -2px;
+  color: var(--muted, #8a786a);
+  font-size: 11.5px;
+  font-weight: 600;
+}
+.ticket-editor-divider::before,
+.ticket-editor-divider::after {
+  content: '';
+  flex: 1;
+  height: 1px;
+  background: color-mix(in srgb, var(--line-strong, #e2d3c4) 75%, transparent);
+}
+
 .ticket-editor-grid {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -5355,9 +5807,36 @@
   grid-column: 1 / -1;
 }
 .ticket-editor-actions {
-  margin-top: 14px;
+  margin-top: 16px;
+  padding-top: 14px;
+  border-top: 1px solid color-mix(in srgb, var(--line, #e5d4c6) 75%, transparent);
   display: flex;
   justify-content: flex-end;
+  gap: 10px;
+}
+@media (max-width: 560px) {
+  .ticket-scan-actions {
+    width: 100%;
+  }
+  .ticket-scan-btn {
+    flex: 1 1 0;
+  }
+  .ticket-route-pair-card {
+    grid-template-columns: 1fr;
+    gap: 8px;
+  }
+  .ticket-route-swap-btn {
+    justify-self: center;
+    transform: rotate(90deg);
+    margin: -2px 0;
+  }
+  .ticket-route-swap-btn:hover {
+    transform: rotate(270deg);
+  }
+  .ticket-editor-actions {
+    display: grid;
+    grid-template-columns: 1fr 1.6fr;
+  }
 }
 
 .ticket-empty-state {

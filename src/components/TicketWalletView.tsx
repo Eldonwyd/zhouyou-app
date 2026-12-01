@@ -38,7 +38,7 @@ interface ExportPreview {
 }
 
 /** 定制矢量图标（替代系统彩色 emoji，确保跨平台风格统一精致） */
-function TicketSvgIcon({ name, size = 16 }: { name: 'ticket' | 'route' | 'download' | 'plus' | 'train' | 'flight' | 'toll' | 'bus' | 'ferry' | 'stub' | 'collage'; size?: number }) {
+function TicketSvgIcon({ name, size = 16 }: { name: 'ticket' | 'route' | 'download' | 'plus' | 'train' | 'flight' | 'toll' | 'bus' | 'ferry' | 'stub' | 'collage' | 'scan' | 'camera' | 'swap' | 'check' | 'alert'; size?: number }) {
   const common = { width: size, height: size, viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor', strokeWidth: 1.85, strokeLinecap: 'round' as const, strokeLinejoin: 'round' as const, 'aria-hidden': true };
   switch (name) {
     case 'ticket':
@@ -61,6 +61,16 @@ function TicketSvgIcon({ name, size = 16 }: { name: 'ticket' | 'route' | 'downlo
       return <svg {...common}><rect x="4" y="4" width="16" height="13" rx="2.5" /><path d="M4 11h16M7 17v2M17 17v2M8 14h.01M16 14h.01" /></svg>;
     case 'ferry':
       return <svg {...common}><path d="M3 17l2-7h14l2 7" /><path d="M7 10V6h10v4" /><path d="M2 20c2 1 4 1 6 0s4-1 6 0 4 1 6 0" /></svg>;
+    case 'scan':
+      return <svg {...common}><path d="M4 8V6a2 2 0 0 1 2-2h2M16 4h2a2 2 0 0 1 2 2v2M4 16v2a2 2 0 0 0 2 2h2M16 20h2a2 2 0 0 0 2-2v-2" /><path d="M5 12h14" /></svg>;
+    case 'camera':
+      return <svg {...common}><path d="M4 8a2 2 0 0 1 2-2h2.2l1.2-1.6A1.5 1.5 0 0 1 10.6 4h2.8a1.5 1.5 0 0 1 1.2.6L15.8 6H18a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V8Z" /><circle cx="12" cy="12.5" r="3.2" /></svg>;
+    case 'swap':
+      return <svg {...common}><path d="M7 8h10l-3-3M17 16H7l3 3" /></svg>;
+    case 'check':
+      return <svg {...common}><path d="m5 12.5 4.2 4.2L19 7" /></svg>;
+    case 'alert':
+      return <svg {...common}><circle cx="12" cy="12" r="9" /><path d="M12 8v4.5M12 16h.01" /></svg>;
     case 'stub':
     default:
       return <svg {...common}><rect x="4" y="5" width="16" height="14" rx="2" /><path d="M9 5v14" strokeDasharray="2 2" /></svg>;
@@ -617,7 +627,12 @@ export default function TicketWalletView({ trips, initialTripId = null, lockedTr
   const [lookupStatus, setLookupStatus] = useState('');
   const [lookupError, setLookupError] = useState('');
   const [lookupStops, setLookupStops] = useState<string[]>([]);
+  const [scanPreviewUrl, setScanPreviewUrl] = useState('');
+  const [scanBadges, setScanBadges] = useState<string[]>([]);
+  const [scanError, setScanError] = useState('');
+  const [scanStatus, setScanStatus] = useState('');
   const shotInputRef = useRef<HTMLInputElement | null>(null);
+  const cameraInputRef = useRef<HTMLInputElement | null>(null);
   const [exporting, setExporting] = useState(false);
   const [preview, setPreview] = useState<ExportPreview | null>(null);
 
@@ -696,6 +711,10 @@ export default function TicketWalletView({ trips, initialTripId = null, lockedTr
     setLookupStatus('');
     setLookupError('');
     setLookupStops([]);
+    setScanPreviewUrl('');
+    setScanBadges([]);
+    setScanError('');
+    setScanStatus('');
     setEditorOpen(true);
   }
 
@@ -720,6 +739,10 @@ export default function TicketWalletView({ trips, initialTripId = null, lockedTr
     setLookupStatus('');
     setLookupError('');
     setLookupStops([]);
+    setScanPreviewUrl('');
+    setScanBadges([]);
+    setScanError('');
+    setScanStatus('');
     setEditorOpen(true);
   }
 
@@ -796,29 +819,32 @@ export default function TicketWalletView({ trips, initialTripId = null, lockedTr
   async function parseTicketScreenshot(file: File | null) {
     if (!file || parsingShot) return;
     if (!file.type.startsWith('image/')) {
-      setLookupError('请选择图片格式的购票截图');
+      setScanError('请选择图片格式的票据截图或纸质车票照片');
       return;
     }
     setParsingShot(true);
+    setScanError('');
+    setScanBadges([]);
     setLookupError('');
-    setLookupStatus('正在识别票据截图并自动填入…');
+    setScanStatus('正在识别票据（支持电子截图与蓝/红纸质火车票）…');
     try {
       const bitmap = await createImageBitmap(file);
       let imageDataUrl = '';
       try {
-        const scale = Math.min(1, 1500 / Math.max(bitmap.width, bitmap.height));
+        const scale = Math.min(1, 1800 / Math.max(bitmap.width, bitmap.height));
         const canvas = document.createElement('canvas');
         canvas.width = Math.max(1, Math.round(bitmap.width * scale));
         canvas.height = Math.max(1, Math.round(bitmap.height * scale));
         canvas.getContext('2d')?.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
-        const blob = await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, 'image/jpeg', 0.86));
-        if (!blob) throw new Error('截图处理失败');
+        const blob = await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, 'image/jpeg', 0.92));
+        if (!blob) throw new Error('票据图片处理失败');
         imageDataUrl = await new Promise<string>((resolve, reject) => {
           const reader = new FileReader();
           reader.onload = () => resolve(String(reader.result || ''));
-          reader.onerror = () => reject(reader.error ?? new Error('读取截图失败'));
+          reader.onerror = () => reject(reader.error ?? new Error('读取图片失败'));
           reader.readAsDataURL(blob);
         });
+        setScanPreviewUrl(imageDataUrl);
       } finally {
         bitmap.close();
       }
@@ -834,16 +860,18 @@ export default function TicketWalletView({ trips, initialTripId = null, lockedTr
           } : undefined,
         },
         AbortSignal.timeout(95000),
-        (stage) => setLookupStatus(stage),
+        (stage) => setScanStatus(stage),
       );
       const first = result.bookings?.find((b) => b.kind === 'train' || b.kind === 'flight' || b.kind === 'ticket');
-      if (!first) throw new Error('未在截图中识别到车票、航班或门票信息');
+      if (!first) throw new Error('未在图片中识别到车票、航班或门票信息');
       const nextKind: TicketKind = first.kind === 'flight' ? 'flight' : first.kind === 'ticket' ? 'ticket' : 'train';
+      const nextFrom = first.fromLocation || first.city || '';
+      const nextTo = first.toLocation || (first.kind === 'ticket' ? first.title : '') || '';
       setDraft((prev) => ({
         ...prev,
         kind: nextKind,
-        fromPlace: first.fromLocation || first.city || prev.fromPlace,
-        toPlace: first.toLocation || (first.kind === 'ticket' ? first.title : '') || prev.toPlace,
+        fromPlace: nextFrom || prev.fromPlace,
+        toPlace: nextTo || prev.toPlace,
         date: first.date || prev.date,
         time: first.startTime || prev.time,
         arriveTime: first.endTime || prev.arriveTime,
@@ -854,10 +882,18 @@ export default function TicketWalletView({ trips, initialTripId = null, lockedTr
       if (first.amountYuan != null && Number.isFinite(first.amountYuan)) {
         setPriceText(String(first.amountYuan));
       }
-      setLookupStatus(`已从截图自动识别并填入${result.providerLabel ? `（${result.providerLabel}）` : ''}，核对后点「收入票夹」即可。`);
+      const badges: string[] = [];
+      if (first.code) badges.push(first.code);
+      if (nextFrom || nextTo) badges.push([nextFrom, nextTo].filter(Boolean).join(' → '));
+      if (first.date) badges.push(first.startTime ? `${first.date} ${first.startTime}` : first.date);
+      else if (first.startTime) badges.push(first.startTime);
+      if (first.amountYuan != null && Number.isFinite(first.amountYuan)) badges.push(`¥${first.amountYuan}`);
+      if (first.seatOrRoom) badges.push(first.seatOrRoom);
+      setScanBadges(badges);
+      setScanStatus(`已自动识别并填入${result.providerLabel ? `（${result.providerLabel}）` : ''}，核对后点「收入票夹」即可`);
     } catch (error) {
-      setLookupError(error instanceof Error ? error.message : '截图识别失败，请手动填写');
-      setLookupStatus('');
+      setScanError(error instanceof Error ? error.message : '识票失败，请裁切票面或手动填写');
+      setScanStatus('');
     } finally {
       setParsingShot(false);
     }
@@ -1074,33 +1110,15 @@ export default function TicketWalletView({ trips, initialTripId = null, lockedTr
 
       {/* 添加 / 编辑票据表单 */}
       {editorOpen && (
-        <div className="card ticket-editor-card">
-          <div className="card-heading">
-            <h3>{editingId ? t('编辑票据', 'Edit Ticket') : t('添加一张出行票据', 'Add Travel Ticket')}</h3>
-            <div style={{ display: 'inline-flex', alignItems: 'center', gap: 10 }}>
-              <button
-                type="button"
-                className="secondary ticket-icon-btn"
-                disabled={parsingShot || lookingUp}
-                onClick={() => shotInputRef.current?.click()}
-              >
-                <span>{parsingShot ? t('识别中…', 'Parsing…') : t('✦ 截图识别', '✦ Scan Screenshot')}</span>
-              </button>
-              <input
-                ref={shotInputRef}
-                type="file"
-                accept="image/*"
-                hidden
-                onChange={(e) => {
-                  const file = e.target.files?.[0] ?? null;
-                  e.target.value = '';
-                  void parseTicketScreenshot(file);
-                }}
-              />
-              <button type="button" className="text-button" onClick={() => setEditorOpen(false)}>
-                {t('取消', 'Cancel')}
-              </button>
+        <div className="card ticket-editor-card is-polished">
+          <div className="ticket-editor-head">
+            <div className="ticket-editor-head-copy">
+              <span className="ticket-editor-kicker">{editingId ? 'EDIT TICKET' : 'SMART TICKET ENTRY'}</span>
+              <h3>{editingId ? t('编辑票据', 'Edit Ticket') : t('添加一张出行票据', 'Add Travel Ticket')}</h3>
             </div>
+            <button type="button" className="ticket-editor-close" onClick={() => setEditorOpen(false)}>
+              {t('取消', 'Cancel')}
+            </button>
           </div>
 
           <div className="ticket-kind-chips">
@@ -1125,6 +1143,106 @@ export default function TicketWalletView({ trips, initialTripId = null, lockedTr
             })}
           </div>
 
+          {/* 智能识票区：支持电子截图 + 蓝/红纸质火车票拍照 */}
+          <div className={`ticket-scan-zone${parsingShot ? ' is-scanning' : ''}${scanError ? ' is-error' : ''}${scanBadges.length > 0 ? ' is-success' : ''}`}>
+            <input
+              ref={shotInputRef}
+              type="file"
+              accept="image/*"
+              hidden
+              onChange={(e) => {
+                const file = e.target.files?.[0] ?? null;
+                e.target.value = '';
+                void parseTicketScreenshot(file);
+              }}
+            />
+            <input
+              ref={cameraInputRef}
+              type="file"
+              accept="image/*"
+              capture="environment"
+              hidden
+              onChange={(e) => {
+                const file = e.target.files?.[0] ?? null;
+                e.target.value = '';
+                void parseTicketScreenshot(file);
+              }}
+            />
+
+            <div className="ticket-scan-main">
+              {scanPreviewUrl ? (
+                <div className="ticket-scan-thumb">
+                  <img src={scanPreviewUrl} alt="已选票据预览" />
+                  {parsingShot && <span className="ticket-scan-beam" aria-hidden="true" />}
+                </div>
+              ) : (
+                <div className="ticket-scan-emblem" aria-hidden="true">
+                  <TicketSvgIcon name="scan" size={22} />
+                </div>
+              )}
+
+              <div className="ticket-scan-copy">
+                <strong>
+                  {parsingShot
+                    ? t('正在识别票面信息…', 'Scanning ticket…')
+                    : t('智能识票 · 电子截图 / 纸质车票', 'Smart Ticket Scan · Screenshot & Paper')}
+                </strong>
+                <p>
+                  {parsingShot
+                    ? (scanStatus || t('正在增强票面文字并提取字段…', 'Enhancing contrast and reading text…'))
+                    : t('支持 12306 订单截图、蓝色报销凭证/纪念票、红色纸质火车票与登机牌', 'Supports 12306 screenshots, blue/red paper train tickets, and boarding passes')}
+                </p>
+              </div>
+
+              <div className="ticket-scan-actions">
+                <button
+                  type="button"
+                  className="ticket-scan-btn is-primary"
+                  disabled={parsingShot || lookingUp}
+                  onClick={() => shotInputRef.current?.click()}
+                >
+                  <TicketSvgIcon name="scan" size={14} />
+                  <span>{scanPreviewUrl ? t('重新选图', 'Rescan') : t('选图识票', 'Upload')}</span>
+                </button>
+                <button
+                  type="button"
+                  className="ticket-scan-btn"
+                  disabled={parsingShot || lookingUp}
+                  onClick={() => cameraInputRef.current?.click()}
+                >
+                  <TicketSvgIcon name="camera" size={14} />
+                  <span>{t('拍纸质票', 'Camera')}</span>
+                </button>
+              </div>
+            </div>
+
+            {scanStatus && !parsingShot && !scanError && (
+              <div className="ticket-scan-feedback is-ok">
+                <div className="ticket-scan-feedback-head">
+                  <TicketSvgIcon name="check" size={14} />
+                  <span>{scanStatus}</span>
+                </div>
+                {scanBadges.length > 0 && (
+                  <div className="ticket-scan-badges">
+                    {scanBadges.map((badge, i) => (
+                      <span key={`${badge}-${i}`} className="ticket-scan-badge">{badge}</span>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
+
+            {scanError && (
+              <div className="ticket-scan-feedback is-fail">
+                <div className="ticket-scan-feedback-head">
+                  <TicketSvgIcon name="alert" size={14} />
+                  <span>{scanError}</span>
+                </div>
+                <small>{t('小贴士：纸质车票尽量拍平、避免强反光，或裁切至票面区域后再试。', 'Tip: Keep paper tickets flat with even light, or crop to the ticket area.')}</small>
+              </div>
+            )}
+          </div>
+
           <div className="entry-form ticket-editor-grid">
             {(draft.kind === 'train' || draft.kind === 'flight') && (
               <label className="ticket-editor-span">
@@ -1132,7 +1250,7 @@ export default function TicketWalletView({ trips, initialTripId = null, lockedTr
                 <div className="ticket-code-lookup-row">
                   <input
                     value={draft.code}
-                    placeholder={draft.kind === 'train' ? '输入车次如 C2015 / G128，点右侧一键查时刻与票价' : '输入航班号如 MU5801，点右侧一键查机场与时刻'}
+                    placeholder={draft.kind === 'train' ? '输入车次如 D958 / G128，一键查时刻与票价' : '输入航班号如 MU5801，一键查机场与时刻'}
                     onChange={(e) => setDraft((prev) => ({ ...prev, code: e.target.value }))}
                   />
                   <button
@@ -1144,8 +1262,8 @@ export default function TicketWalletView({ trips, initialTripId = null, lockedTr
                     {lookingUp
                       ? t('查询中…', 'Searching…')
                       : draft.kind === 'train'
-                        ? t('联网查时刻与参考价', 'Lookup Schedule & Price')
-                        : t('联网查起降与时刻', 'Lookup Flight')}
+                        ? t('联网查时刻', 'Lookup')
+                        : t('联网查航班', 'Lookup')}
                   </button>
                 </div>
                 {lookupStatus && <small className="ticket-lookup-hint">{lookupStatus}</small>}
@@ -1180,6 +1298,111 @@ export default function TicketWalletView({ trips, initialTripId = null, lockedTr
                 {lookupError && <small className="ticket-lookup-hint is-error">{lookupError}</small>}
               </label>
             )}
+
+            {/* 起终点配对卡片 + 一键互换 */}
+            {draft.kind !== 'ticket' ? (
+              <div className="ticket-route-pair-card ticket-editor-span">
+                <label className="ticket-route-pair-field">
+                  <span>{draft.kind === 'toll' ? t('入口收费站 / 出发城', 'Entry / Origin') : t('出发地 / 车站 / 机场', 'Departure')}</span>
+                  <input
+                    value={draft.fromPlace}
+                    placeholder={kindMeta.fromPlaceholder}
+                    onChange={(e) => setDraft((prev) => ({ ...prev, fromPlace: e.target.value }))}
+                  />
+                </label>
+                <button
+                  type="button"
+                  className="ticket-route-swap-btn"
+                  title={t('互换出发地与目的地', 'Swap departure and destination')}
+                  aria-label={t('互换出发地与目的地', 'Swap departure and destination')}
+                  onClick={() => setDraft((prev) => ({ ...prev, fromPlace: prev.toPlace, toPlace: prev.fromPlace }))}
+                >
+                  <TicketSvgIcon name="swap" size={15} />
+                </button>
+                <label className="ticket-route-pair-field">
+                  <span>{draft.kind === 'toll' ? t('出口收费站 / 到达城', 'Exit / Destination') : t('目的地 / 车站 / 机场', 'Destination')}</span>
+                  <input
+                    value={draft.toPlace}
+                    placeholder={kindMeta.toPlaceholder}
+                    onChange={(e) => setDraft((prev) => ({ ...prev, toPlace: e.target.value }))}
+                  />
+                </label>
+              </div>
+            ) : (
+              <>
+                <label>
+                  {t('所在城市 / 区域', 'City / Area')}
+                  <input
+                    value={draft.fromPlace}
+                    placeholder={kindMeta.fromPlaceholder}
+                    onChange={(e) => setDraft((prev) => ({ ...prev, fromPlace: e.target.value }))}
+                  />
+                </label>
+                <label>
+                  {t('景点 / 场馆名称', 'Attraction / Venue')}
+                  <input
+                    value={draft.toPlace}
+                    placeholder={kindMeta.toPlaceholder}
+                    onChange={(e) => setDraft((prev) => ({ ...prev, toPlace: e.target.value }))}
+                  />
+                </label>
+              </>
+            )}
+
+            <div className="ticket-pair-row ticket-editor-span">
+              <label>
+                {t('出行日期', 'Date')}
+                <ThemedDatePicker
+                  value={draft.date}
+                  title={t('选择票据日期', 'Select Ticket Date')}
+                  onChange={(val) => setDraft((prev) => ({ ...prev, date: val }))}
+                />
+              </label>
+              <label>
+                {t('出发时间（可选）', 'Time')}
+                <input
+                  value={draft.time}
+                  placeholder="如 11:56"
+                  onChange={(e) => setDraft((prev) => ({ ...prev, time: e.target.value }))}
+                />
+              </label>
+            </div>
+
+            {draft.kind !== 'train' && draft.kind !== 'flight' && (
+              <label className="ticket-editor-span">
+                {kindMeta.codeLabel}
+                <input
+                  value={draft.code}
+                  placeholder={kindMeta.codePlaceholder}
+                  onChange={(e) => setDraft((prev) => ({ ...prev, code: e.target.value }))}
+                />
+              </label>
+            )}
+
+            <label>
+              {t('金额 / 票价（元）', 'Price (CNY)')}
+              <input
+                type="number"
+                min="0"
+                step="0.01"
+                value={priceText}
+                placeholder="如 330"
+                onChange={(e) => setPriceText(e.target.value)}
+              />
+            </label>
+            <label>
+              {kindMeta.seatLabel}
+              <input
+                value={draft.seatOrGate}
+                placeholder={kindMeta.seatPlaceholder}
+                onChange={(e) => setDraft((prev) => ({ ...prev, seatOrGate: e.target.value }))}
+              />
+            </label>
+
+            <div className="ticket-editor-divider ticket-editor-span">
+              <span>{t('归属与补充信息', 'Trip & Details')}</span>
+            </div>
+
             {!lockedTripId && (
               <label>
                 {t('归属旅行（可选）', 'Linked Trip (optional)')}
@@ -1203,75 +1426,14 @@ export default function TicketWalletView({ trips, initialTripId = null, lockedTr
             )}
             {!lockedTripId && !draft.tripId && (
               <label>
-                {t('出行分组名（用于生成同次出行路线图）', 'Trip Group Name')}
+                {t('出行分组名（生成同次路线图）', 'Trip Group Name')}
                 <input
                   value={draft.tripLabel}
-                  placeholder={t('例如：2025 五一天津行', 'e.g. Tianjin Weekend')}
+                  placeholder={t('例如：2026 春日南京行', 'e.g. Nanjing Weekend')}
                   onChange={(e) => setDraft((prev) => ({ ...prev, tripLabel: e.target.value }))}
                 />
               </label>
             )}
-            <label>
-              {draft.kind === 'toll' ? t('入口收费站 / 出发城', 'Entry Toll / Origin') : t('出发地 / 车站 / 机场', 'Departure')}
-              <input
-                value={draft.fromPlace}
-                placeholder={kindMeta.fromPlaceholder}
-                onChange={(e) => setDraft((prev) => ({ ...prev, fromPlace: e.target.value }))}
-              />
-            </label>
-            <label>
-              {draft.kind === 'toll' ? t('出口收费站 / 到达城', 'Exit Toll / Destination') : draft.kind === 'ticket' ? t('景点 / 场馆名称', 'Attraction / Venue') : t('目的地 / 车站 / 机场', 'Destination')}
-              <input
-                value={draft.toPlace}
-                placeholder={kindMeta.toPlaceholder}
-                onChange={(e) => setDraft((prev) => ({ ...prev, toPlace: e.target.value }))}
-              />
-            </label>
-            <label>
-              {t('出行日期', 'Date')}
-              <ThemedDatePicker
-                value={draft.date}
-                title={t('选择票据日期', 'Select Ticket Date')}
-                onChange={(val) => setDraft((prev) => ({ ...prev, date: val }))}
-              />
-            </label>
-            <label>
-              {t('出发时间（可选）', 'Time (optional)')}
-              <input
-                value={draft.time}
-                placeholder="如 08:35"
-                onChange={(e) => setDraft((prev) => ({ ...prev, time: e.target.value }))}
-              />
-            </label>
-            {draft.kind !== 'train' && draft.kind !== 'flight' && (
-              <label>
-                {kindMeta.codeLabel}
-                <input
-                  value={draft.code}
-                  placeholder={kindMeta.codePlaceholder}
-                  onChange={(e) => setDraft((prev) => ({ ...prev, code: e.target.value }))}
-                />
-              </label>
-            )}
-            <label>
-              {t('金额 / 票价（元）', 'Price (CNY)')}
-              <input
-                type="number"
-                min="0"
-                step="0.01"
-                value={priceText}
-                placeholder="如 54.5"
-                onChange={(e) => setPriceText(e.target.value)}
-              />
-            </label>
-            <label>
-              {kindMeta.seatLabel}
-              <input
-                value={draft.seatOrGate}
-                placeholder={kindMeta.seatPlaceholder}
-                onChange={(e) => setDraft((prev) => ({ ...prev, seatOrGate: e.target.value }))}
-              />
-            </label>
             <label>
               {kindMeta.passengerLabel}
               <input
@@ -1280,19 +1442,23 @@ export default function TicketWalletView({ trips, initialTripId = null, lockedTr
                 onChange={(e) => setDraft((prev) => ({ ...prev, passenger: e.target.value }))}
               />
             </label>
-            <label className="ticket-editor-span">
+            <label className={!lockedTripId && !draft.tripId ? '' : 'ticket-editor-span'}>
               {t('备注（可选）', 'Note (optional)')}
               <input
                 value={draft.note}
-                placeholder={t('例如：靠窗风景很好 / 节假日高速免费', 'Optional memory or note')}
+                placeholder={t('例如：靠窗风景很好 / 报销凭证纪念', 'Optional memory or note')}
                 onChange={(e) => setDraft((prev) => ({ ...prev, note: e.target.value }))}
               />
             </label>
           </div>
 
           <div className="ticket-editor-actions">
-            <button type="button" className="primary" onClick={handleSaveTicket}>
-              {editingId ? t('保存修改', 'Save Changes') : t('收入票夹', 'Save to Wallet')}
+            <button type="button" className="secondary" onClick={() => setEditorOpen(false)}>
+              {t('取消', 'Cancel')}
+            </button>
+            <button type="button" className="primary ticket-icon-btn" onClick={handleSaveTicket}>
+              <TicketSvgIcon name="ticket" size={15} />
+              <span>{editingId ? t('保存修改', 'Save Changes') : t('收入票夹', 'Save to Wallet')}</span>
             </button>
           </div>
         </div>
