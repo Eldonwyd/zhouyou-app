@@ -169,4 +169,40 @@ assert.equal(meituanHotel.endDate, '2026-05-04');
 assert.equal(meituanHotel.amountYuan, 1120.5);
 assert.equal(meituanHotel.seatOrRoom, '几木双床房 · 不含早 · 共3晚');
 
-console.log('On-device booking extraction: order types, paper tickets, flights, hotels, dates, prices, and ambiguous screenshots OK');
+// 百度地图酒店订单截图（含顶部时钟、4.8分评分、距高铁站距离、1.8米床宽、免费取消截止日期、优惠干扰与实付 OCR 误读）
+const baiduMapHotel = bookingFromOcr(`18:48
+百度地图 订单详情
+待入住 全季酒店(南京南站高铁站店)
+4.8分  距南京南站高铁站500米
+地址：江苏省南京市雨花台区玉兰路88号
+11月30日 18:00前可免费取消
+12月01日(周二) 入住  12月04日(周五) 离店  共3晚
+高级大床房  1.8米大床  含双早  1间
+14:00后入住  12:00前退房
+已优惠 ￥30
+实际支付 Y896.00`, { startDate: '2026-12-01', endDate: '2026-12-03' });
+assert.equal(baiduMapHotel.kind, 'hotel');
+assert.equal(baiduMapHotel.hotelName, '全季酒店(南京南站高铁站店)');
+assert.equal(baiduMapHotel.city, '南京');
+assert.equal(baiduMapHotel.date, '2026-12-01');
+assert.equal(baiduMapHotel.endDate, '2026-12-04');
+assert.equal(baiduMapHotel.startTime, '14:00');
+assert.equal(baiduMapHotel.endTime, '12:00');
+assert.equal(baiduMapHotel.amountYuan, 896);
+assert.equal(baiduMapHotel.seatOrRoom, '高级大床房 · 含双早 · 1间3晚');
+
+// 机场周边酒店不应被“国际机场”关键词误判为机票
+const airportHotel = bookingFromOcr(`百度地图酒店
+汉庭酒店(上海浦东国际机场店)
+05-01 - 05-02  1间1晚
+舒适双床房  不含早
+已支付 ￥328`, { startDate: '2026-05-01', endDate: '2026-05-03' });
+assert.equal(airportHotel.kind, 'hotel');
+assert.equal(airportHotel.hotelName, '汉庭酒店(上海浦东国际机场店)');
+assert.equal(airportHotel.city, '上海');
+assert.equal(airportHotel.date, '2026-05-01');
+assert.equal(airportHotel.endDate, '2026-05-02');
+assert.equal(airportHotel.amountYuan, 328);
+assert.equal(airportHotel.seatOrRoom, '舒适双床房 · 不含早 · 1间1晚');
+
+console.log('On-device booking extraction: order types, paper tickets, flights, hotels, Baidu Maps, dates, prices, and ambiguous screenshots OK');

@@ -3025,23 +3025,6 @@ export default function PlannerWorkspace(props: PlannerWorkspaceProps) {
             <div className="planner-heading-actions">
               <button
                 type="button"
-                className="secondary"
-                disabled={busy}
-                onClick={() => {
-                  setCreateMode('manual');
-                  setCreating(true);
-                  setDurations([]);
-                  setDraftBookings([]);
-                  setManualTitle('');
-                  setManualSummary('');
-                  setError('');
-                  setRequest(freshPlannerRequest('', props.preferences?.base ?? ''));
-                }}
-              >
-                {t('✎ 手动创建行程', '✎ Manual Plan')}
-              </button>
-              <button
-                type="button"
                 className="primary"
                 disabled={busy}
                 onClick={() => {
@@ -3049,6 +3032,8 @@ export default function PlannerWorkspace(props: PlannerWorkspaceProps) {
                   setCreating(true);
                   setDurations([]);
                   setDraftBookings([]);
+                  setManualTitle('');
+                  setManualSummary('');
                   setError('');
                   setRequest(freshPlannerRequest('', props.preferences?.base ?? ''));
                 }}
@@ -3111,40 +3096,32 @@ export default function PlannerWorkspace(props: PlannerWorkspaceProps) {
           {creating ? (
             <section className="card planner-create">
               <div className="card-heading">
-                <h2>{createMode === 'manual' ? t('手动创建我的行程', 'Create Manual Itinerary') : t('这次想怎么玩', 'Plan Your Trip')}</h2>
-                {activePlan && (
+                <h2>{createMode === 'manual' ? t('手动创建行程', 'Manual Itinerary') : t('这次想怎么玩', 'Plan Your Trip')}</h2>
+                <div className="planner-create-heading-actions">
                   <button
                     type="button"
-                    className="text-button"
+                    className="planner-mode-switch-pill"
                     disabled={busy}
-                    onClick={() => setCreating(false)}
+                    onClick={() => {
+                      setCreateMode(createMode === 'manual' ? 'ai' : 'manual');
+                      setError('');
+                    }}
                   >
-                    返回已存计划
+                    {createMode === 'manual'
+                      ? `✦ ${t('改用 AI 规划', 'Use AI')}`
+                      : `✎ ${t('手动创建', 'Manual')}`}
                   </button>
-                )}
-              </div>
-
-              <div className="planner-create-mode-tabs" role="tablist" aria-label={t('创建方式', 'Creation mode')}>
-                <button
-                  type="button"
-                  role="tab"
-                  aria-selected={createMode === 'ai'}
-                  className={`planner-create-mode-tab${createMode === 'ai' ? ' is-active' : ''}`}
-                  disabled={busy}
-                  onClick={() => { setCreateMode('ai'); setError(''); }}
-                >
-                  <span>✦ {t('AI 智能规划', 'AI Planner')}</span>
-                </button>
-                <button
-                  type="button"
-                  role="tab"
-                  aria-selected={createMode === 'manual'}
-                  className={`planner-create-mode-tab${createMode === 'manual' ? ' is-active' : ''}`}
-                  disabled={busy}
-                  onClick={() => { setCreateMode('manual'); setError(''); }}
-                >
-                  <span>✎ {t('手动自由规划（免 AI）', 'Manual Planner')}</span>
-                </button>
+                  {activePlan && (
+                    <button
+                      type="button"
+                      className="text-button"
+                      disabled={busy}
+                      onClick={() => setCreating(false)}
+                    >
+                      返回已存计划
+                    </button>
+                  )}
+                </div>
               </div>
 
               {createMode === 'manual' ? (
@@ -4432,8 +4409,23 @@ export default function PlannerWorkspace(props: PlannerWorkspaceProps) {
                         </section>
                       )}
                       {!day.lodging && activePlan.hotels?.[day.date] && <section className="card planner-lodging">
+                        <span className="eyebrow">STAY IN THIS AREA</span>
                         <h3>今晚住：{activePlan.hotels[day.date]}</h3>
-                        {bookedHotel && <HotelBookingDetails booking={bookedHotel} />}
+                        {bookedHotel && <>
+                          <HotelBookingDetails booking={bookedHotel} />
+                          <button className="text-button" type="button" disabled={busy}
+                            onClick={() => setBookingDialog({ initial: bookedHotel, editing: true })}>编辑酒店预订</button>
+                          <a
+                            className="text-button"
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            href={mapPlaceLinks({ city: bookedHotel.city || day.activities[0]?.city || '', name: bookedHotel.hotelName }).webUrl}
+                            onClick={(event) => {
+                              event.preventDefault();
+                              openMapAppPlace({ city: bookedHotel.city || day.activities[0]?.city || '', name: bookedHotel.hotelName });
+                            }}
+                          >在{mapAppLabel()}查看酒店</a>
+                        </>}
                       </section>}
                       </div>
                       )}
@@ -4702,21 +4694,6 @@ export default function PlannerWorkspace(props: PlannerWorkspaceProps) {
               <div className="planner-empty-actions">
                 <button
                   type="button"
-                  className="secondary"
-                  disabled={busy}
-                  onClick={() => {
-                    setCreateMode('manual');
-                    setCreating(true);
-                    setDurations([]);
-                    setDraftBookings([]);
-                    setError('');
-                    setRequest(freshPlannerRequest('', props.preferences?.base ?? ''));
-                  }}
-                >
-                  ✎ {t('手动创建行程', 'Create Manual Plan')}
-                </button>
-                <button
-                  type="button"
                   className="primary"
                   disabled={busy}
                   onClick={() => {
@@ -4724,6 +4701,8 @@ export default function PlannerWorkspace(props: PlannerWorkspaceProps) {
                     setCreating(true);
                     setDurations([]);
                     setDraftBookings([]);
+                    setManualTitle('');
+                    setManualSummary('');
                     setError('');
                     setRequest(freshPlannerRequest('', props.preferences?.base ?? ''));
                   }}

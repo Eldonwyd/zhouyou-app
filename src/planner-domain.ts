@@ -431,8 +431,6 @@ export function validatePlannerContent(value: unknown): asserts value is Planner
     }
     if (index === content.days.length - 1 && day.lodging !== null)
       throw new Error('结束日不应自动安排住宿');
-    if (index < content.days.length - 1 && !day.lodging)
-      throw new Error('过夜行程缺少住宿片区建议');
     if (day.lodging) {
       if (
         !['city', 'area', 'searchKeyword', 'reason'].every((key) =>
