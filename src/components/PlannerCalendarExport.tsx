@@ -56,26 +56,25 @@ export default function PlannerCalendarExport({ plan, initialReminderDays, disab
 
   return (
     <div className="planner-calendar-export">
-      <div className="planner-calendar-stub-head" aria-hidden="true">
+      <div className="planner-calendar-stub-head">
         <CalendarStubCharm />
-        <span className="planner-calendar-stub-title">出发提醒券</span>
-        <span className="planner-calendar-stub-star cute-deco">✦</span>
+        <span className="planner-calendar-stub-title">出发提醒</span>
+        <small className="planner-calendar-hint">
+          <time dateTime={reminderDate}>{Number(reminderDate.slice(5, 7))}月{Number(reminderDate.slice(8, 10))}日</time>
+        </small>
       </div>
       <div className="planner-calendar-controls">
-        <label className="planner-calendar-select-wrap">
-          <span>提前提醒</span>
+        <label className="planner-calendar-select-wrap" aria-label="提前提醒天数">
+          <span>提前</span>
           <select value={reminderDays} disabled={disabled || exporting} onChange={(event) => setReminderDays(Number(event.target.value))}>
             <option value="1">1 天</option><option value="3">3 天</option><option value="7">7 天</option>
           </select>
         </label>
         <button type="button" className="planner-calendar-btn secondary" disabled={disabled || exporting} onClick={() => void exportCalendar()}>
           <TravelIcon name="plan" />
-          {exporting ? '导出中…' : '导出到系统日历'}
+          {exporting ? '导出中…' : '导出日历'}
         </button>
       </div>
-      <small className="planner-calendar-hint">
-        <time dateTime={reminderDate}>{Number(reminderDate.slice(5, 7))} 月 {Number(reminderDate.slice(8, 10))} 日</time>提醒 · 导入日历后生效
-      </small>
     </div>
   );
 }

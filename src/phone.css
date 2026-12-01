@@ -560,49 +560,47 @@ div.mobile-disclosure-body,
   .planner-trip-day-pin { width: 11px; height: 11px; border-width: 2px; }
 
   .planner-calendar-export {
-    padding: 11px 13px 12px;
-    gap: 7px;
+    padding: 6px 10px;
+    gap: 5px 6px;
     border-radius: 0;
   }
-  .planner-calendar-stub-head { gap: 5px; }
-  .planner-calendar-charm { width: 20px; height: 20px; flex-basis: 20px; }
-  .planner-calendar-stub-title { font-size: calc(12px * var(--font-scale, 0.86)); }
+  .planner-calendar-stub-head { gap: 4px; }
+  .planner-calendar-charm { width: 15px; height: 15px; flex-basis: 15px; }
+  .planner-calendar-stub-title { font-size: calc(11.5px * var(--font-scale, 0.86)); }
   .planner-calendar-controls {
     flex-direction: row;
     flex-wrap: nowrap;
     align-items: center;
-    justify-content: space-between;
-    gap: 6px;
+    gap: 5px;
   }
   .planner-calendar-export label {
-    padding: 2px 4px 2px 8px;
-    font-size: calc(12px * var(--font-scale, 0.86));
-    gap: 4px;
+    padding: 1px 4px 1px 7px;
+    font-size: calc(11.5px * var(--font-scale, 0.86));
+    gap: 3px;
     flex: 0 0 auto;
-    border-radius: 9px;
+    border-radius: 999px;
     white-space: nowrap;
   }
   .planner-calendar-export select {
-    height: 24px;
-    min-width: 48px;
-    padding: 0 4px;
-    font-size: calc(12px * var(--font-scale, 0.86));
+    height: 22px;
+    min-width: 44px;
+    padding: 0 2px;
+    font-size: calc(11.5px * var(--font-scale, 0.86));
   }
   .planner-calendar-export button.planner-calendar-btn {
-    min-height: 30px;
-    height: 30px;
-    padding: 0 10px;
-    font-size: calc(12px * var(--font-scale, 0.86));
-    gap: 4px;
-    flex: 1 1 auto;
-    min-width: 0;
-    border-radius: 9px;
+    min-height: 24px;
+    height: 24px;
+    padding: 0 8px;
+    font-size: calc(11.5px * var(--font-scale, 0.86));
+    gap: 3px;
+    flex: 0 0 auto;
+    border-radius: 999px;
     border-width: 1px;
     box-shadow: none;
     white-space: nowrap;
   }
-  .planner-calendar-export button .travel-icon { width: 13px; height: 13px; flex-basis: 13px; }
-  .planner-calendar-hint { font-size: calc(11.5px * var(--font-scale, 0.86)); line-height: 1.35; text-align: left; }
+  .planner-calendar-export button .travel-icon { width: 12px; height: 12px; flex-basis: 12px; }
+  .planner-calendar-hint { font-size: calc(11px * var(--font-scale, 0.86)); line-height: 1; }
 
   /* 2. 市内交通卡片：改为“头行 + 通栏横向信息胶囊 + 通栏步行提示”，彻底消除细长竖排留白。 */
   .planner-transfer-bridge-summary { padding: 6px 8px; gap: 4px; }

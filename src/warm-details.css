@@ -1250,7 +1250,7 @@ input, select, textarea { border-radius: 10px; }
 
   position: relative;
   display: grid;
-  grid-template-columns: minmax(0, 1fr) 268px;
+  grid-template-columns: minmax(0, 1fr);
   align-items: stretch;
   gap: 0;
   padding: 0;
@@ -1666,130 +1666,119 @@ input, select, textarea { border-radius: 10px; }
               0 2px 5px rgba(0, 0, 0, .2);
 }
 
-/* 右侧：可撕式出发提醒副券（带上下半圆车票打孔缺口） */
+/* 底部：超紧凑单行出发提醒条（手机电脑统一不占地方） */
 .planner-calendar-export {
   position: relative;
   min-width: 0;
   display: flex;
-  flex-direction: column;
-  justify-content: center;
-  align-self: stretch;
-  gap: 9px;
-  padding: 16px 18px;
+  flex-direction: row;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 6px 10px;
+  padding: 7px 14px;
   border: 0;
-  border-left: 2px dashed var(--tl-seam);
+  border-top: 1px dashed var(--tl-seam);
   border-radius: 0;
   background: var(--tl-stub-bg);
 }
 .planner-calendar-export::before,
 .planner-calendar-export::after {
-  content: "";
-  position: absolute;
-  left: -10px;
-  width: 18px;
-  height: 18px;
-  border-radius: 50%;
-  background: var(--surface);
-  border: var(--tl-border-w) solid var(--tl-border);
-  pointer-events: none;
-  z-index: 2;
+  display: none;
 }
-.planner-calendar-export::before { top: -10px; }
-.planner-calendar-export::after { bottom: -10px; }
 
 .planner-calendar-stub-head {
-  display: flex;
+  display: inline-flex;
   align-items: center;
-  gap: 7px;
+  gap: 6px;
   color: var(--tl-honey-ink);
+  white-space: nowrap;
 }
 .planner-calendar-charm {
-  width: 24px;
-  height: 24px;
-  flex: 0 0 24px;
+  width: 17px;
+  height: 17px;
+  flex: 0 0 17px;
   display: block;
-  transform: rotate(-6deg);
+  transform: rotate(-4deg);
   transition: transform .25s cubic-bezier(.34, 1.56, .64, 1);
 }
 .planner-calendar-export:hover .planner-calendar-charm {
-  transform: rotate(6deg) scale(1.08);
+  transform: rotate(6deg) scale(1.06);
 }
 .planner-calendar-stub-title {
   font-size: 12px;
-  font-weight: 800;
-  letter-spacing: .04em;
+  font-weight: 700;
+  letter-spacing: .02em;
   color: var(--tl-honey-ink);
 }
 .planner-calendar-stub-star {
-  margin-left: auto;
-  font-size: 12px;
-  color: var(--tl-peach-ink);
-  opacity: .75;
+  display: none;
 }
 
 .planner-calendar-controls {
-  display: flex;
-  flex-direction: column;
-  align-items: stretch;
-  gap: 8px;
-}
-.planner-calendar-export label {
-  display: flex;
+  display: inline-flex;
   flex-direction: row;
   align-items: center;
-  justify-content: space-between;
-  gap: 8px;
+  gap: 6px;
+  margin-left: auto;
+}
+.planner-calendar-export label {
+  display: inline-flex;
+  flex-direction: row;
+  align-items: center;
+  gap: 5px;
   margin: 0;
-  padding: 4px 6px 4px 11px;
-  border-radius: 12px;
+  padding: 2px 4px 2px 8px;
+  border-radius: 999px;
   border: 1px solid color-mix(in srgb, var(--tl-honey-ink) 22%, var(--line));
   background: color-mix(in srgb, var(--surface) 88%, transparent);
-  font-size: 12px;
-  font-weight: 700;
+  font-size: 11.5px;
+  font-weight: 600;
   color: var(--ink-2);
   white-space: nowrap;
 }
 .planner-calendar-export select {
   width: auto;
-  min-width: 68px;
-  height: 28px;
+  min-width: 50px;
+  height: 22px;
   margin: 0;
-  padding: 2px 8px;
-  border: 1px solid color-mix(in srgb, var(--tl-honey-ink) 25%, var(--line));
-  border-radius: 8px;
-  background: var(--surface);
+  padding: 0 4px;
+  border: 0;
+  border-radius: 999px;
+  background: transparent;
   color: var(--ink);
-  font-size: 12px;
+  font-size: 11.5px;
   font-weight: 700;
 }
 .planner-calendar-export button.planner-calendar-btn {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  gap: 6px;
-  width: 100%;
-  min-height: 36px;
-  padding: 7px 14px;
+  gap: 4px;
+  width: auto;
+  min-height: 26px;
+  height: 26px;
+  padding: 0 10px;
   border-radius: 999px;
-  font-size: 12.5px;
+  font-size: 11.5px;
   font-weight: 700;
   white-space: nowrap;
   background: var(--surface);
   color: var(--ink);
 }
 .planner-calendar-export button .travel-icon {
-  width: 15px;
-  height: 15px;
-  flex-basis: 15px;
+  width: 13px;
+  height: 13px;
+  flex-basis: 13px;
   color: var(--tl-honey-ink);
 }
 .planner-calendar-hint {
-  display: block;
+  display: inline;
   font-size: 11px;
-  line-height: 1.4;
+  line-height: 1;
   color: var(--ink-2);
-  opacity: .86;
-  text-align: center;
+  opacity: .8;
+  white-space: nowrap;
 }
 .planner-calendar-hint time {
   font-weight: 700;
@@ -2693,33 +2682,9 @@ input, select, textarea { border-radius: 10px; }
     grid-template-columns: minmax(0, 1fr);
   }
   .planner-calendar-export {
-    border-left: 0;
-    border-top: 2px dashed var(--tl-seam);
-    padding: 13px 18px 14px;
-    gap: 8px;
+    padding: 6px 12px;
+    gap: 5px 8px;
   }
-  .planner-calendar-export::before {
-    top: -10px;
-    left: -10px;
-    bottom: auto;
-  }
-  .planner-calendar-export::after {
-    top: -10px;
-    right: -10px;
-    left: auto;
-    bottom: auto;
-  }
-  .planner-calendar-controls {
-    flex-direction: row;
-    flex-wrap: wrap;
-    align-items: center;
-  }
-  .planner-calendar-export label { flex: 0 0 auto; }
-  .planner-calendar-export button.planner-calendar-btn {
-    width: auto;
-    flex: 1 1 160px;
-  }
-  .planner-calendar-hint { text-align: left; }
 }
 @media (max-width: 850px) {
   .app-shell .sidebar { padding: 5px 6px; box-shadow: 0 -4px 18px rgba(48, 59, 51, .06); }
