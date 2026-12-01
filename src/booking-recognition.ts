@@ -1,5 +1,8 @@
 import type { BookingKind, BookingRecord } from './planner-types.ts';
 import { createLocalId } from './utils.ts';
+import { CHINA_PLACE_COORDS } from './china-places.ts';
+
+const SORTED_CHINA_PLACES = Object.keys(CHINA_PLACE_COORDS).sort((a, b) => b.length - a.length);
 
 const TRAIN_CODE = /\b(?:[GCDZTKYS]\s?\d{1,4}|\d{4}(?=\s*次))\b/gi;
 // 中国及常见国际航司二字代码（避免把座位号、登机口、票号或流水号误判为航班号）
@@ -21,6 +24,12 @@ const TIME = /\b(?:[01]?\d|2[0-3])[:：][0-5]\d\b/g;
 
 const PAPER_TICKET_CUE = /检票口|报销凭证|仅用于纪念|退票改签|限乘当日当次车|新空调|二等座|一等座|商务座|特等座|一等卧|二等卧|动卧|高级软卧|软卧|硬卧|软座|硬座|无座|\d{1,2}:\d{2}\s*开/;
 const FLIGHT_CUE = /航班|登机牌|航空|起飞机场|到达机场|国际机场|机场|航站楼|登机口|值机|经济舱|公务舱|头等舱|超级经济舱|机票|电子客票|行程单|国航|东航|南航|海航|厦航|川航|深航|山航|春秋|吉祥|首都航|成都航|华夏航|祥鹏|昆明航|西部航|天津航|长龙|瑞丽|青岛航|东海航|奥凯|九元|中联航|\b(?:BOARDING\s*PASS|FLIGHT|GATE|TERMINAL|AIRLINES?|AIRWAYS|CABIN|ETKT|E-TICKET)\b/i;
+const HOTEL_CUE = /酒店|民宿|客栈|宾馆|饭店|青旅|青年旅舍|度假村|山庄|公寓|别院|美宿|公馆|入住|离店|退房|房型|大床房|双床房|标间|标准间|家庭房|亲子房|套房|含双早|含单早|含早|不含早|共\s*\d{1,2}\s*晚|\d{1,2}\s*间\s*\d{1,2}\s*晚|华住|全季|汉庭|桔子|亚朵|维也纳|麗枫|希岸|如家|锦江|万豪|希尔顿|洲际|凯悦|香格里拉|花间堂/;
+const HOTEL_APP_NOISE = /^(?:携程酒店|美团酒店|美团民宿|飞猪酒店|去哪儿酒店|同程酒店|酒店订单|酒店详情|酒店信息|酒店地址|酒店电话|酒店评价|酒店政策|住宿订单|民宿订单|我的订单|订单详情|订单已确认|预订成功)$/;
+const HOTEL_BRAND_RE = /((?:全季|汉庭优佳|汉庭|桔子水晶|桔子|漫心|亚朵S|亚朵|轻居|维也纳国际|维也纳|麗枫|希岸|喆啡|锦江之星|白玉兰|如家商旅|如家精选|如家|和颐|宜必思|欢朋|智选假日|皇冠假日|假日|万豪|希尔顿|洲际|凯悦|香格里拉|开元名都|开元|金陵饭店|花间堂|松赞|裸心)[\u3400-\u9fffA-Za-z0-9·\-]{0,16}(?:[（(][^）)]{1,24}[）)])?)/;
+const HOTEL_NAME_RE = /([\u3400-\u9fffA-Za-z0-9·\-]{2,26}(?:大?酒店|宾馆|饭店|民宿|客栈|青旅|青年旅舍|度假村|山庄|公寓|别院|美宿|公馆|行馆|会馆|旅馆|旅社)(?:[（(][^）)]{1,24}[）)])?)/;
+const ROOM_TYPE_RE = /([\u3400-\u9fffA-Za-z0-9·\-（）()]{2,22}(?:大床房|双床房|标间|标准间|家庭房|亲子房|套房|行政房|商务房|豪华房|高级房|精品房|精选房|特惠房|观景房|海景房|江景房|影音房|电竞房|榻榻米|单人间|双人间|三人间|复式|LOFT|loft))/;
+const BREAKFAST_RE = /(?:含双早|含单早|含双份早餐|含单份早餐|含早餐|含早|不含早|无早|双早|单早)/;
 const BOILERPLATE_LINE = /报销凭证|遗失不补|退票改签|交回车站|仅用于纪念|限乘当日当次车|中国铁路祝您|买票请到|扫码关注|铁路畅行|微信扫一扫/;
 const INVALID_STATION_NAME = /^(?:交回车站|回车站|本站|车站|火车站|高铁站|动车站|始发站|到达站|出发站|终到站|上车站|下车站|售票站|地铁站|公交站|汽车站|检票口|报销凭证|退票改签|纪念使用|二等座|一等座|商务座|特等座|硬座|软座|硬卧|软卧|无座|新空调)$/;
 const SEAT_CLASS_RE = /(?:商务座|特等座|一等座|二等座|一等卧|二等卧|动卧|高级软卧|软卧|硬卧|软座|硬座|无座)/;
@@ -370,6 +379,99 @@ function extractTrainSeatGateInfo(ticketText: string, ticketLines: string[], isP
   return parts.join(' · ');
 }
 
+function extractHotelName(ticketLines: string[], coreLines: string[]): string {
+  const fromLabel = labeled(ticketLines, /^(?:酒店名称|住宿名称|民宿名称|客栈名称|酒店)\s*[:：]\s*/);
+  if (fromLabel && !HOTEL_APP_NOISE.test(fromLabel)) return fromLabel;
+  for (const line of coreLines) {
+    const m = line.match(HOTEL_NAME_RE);
+    if (m?.[1] && !HOTEL_APP_NOISE.test(m[1].trim())) {
+      return m[1].trim().slice(0, 60);
+    }
+  }
+  for (const line of coreLines) {
+    const m = line.match(HOTEL_BRAND_RE);
+    if (m?.[1] && m[1].trim().length >= 4 && !HOTEL_APP_NOISE.test(m[1].trim())) {
+      return m[1].trim().slice(0, 60);
+    }
+  }
+  return '';
+}
+
+function extractHotelCity(hotelName: string, coreLines: string[]): string {
+  const searchPool = [
+    hotelName,
+    ...coreLines.filter((l) => /地址|位置|市|省|区|县|路|街|大道|广场|站/.test(l)),
+    ...coreLines,
+  ];
+  for (const text of searchPool) {
+    if (!text) continue;
+    for (const placeName of SORTED_CHINA_PLACES) {
+      if (text.includes(placeName)) return placeName;
+    }
+  }
+  return '';
+}
+
+function extractHotelRoomInfo(ticketText: string, ticketLines: string[]): string {
+  const fromLabel = labeled(ticketLines, /^(?:房型|房间类型|预订房型)\s*[:：]\s*/);
+  const roomType = fromLabel || ticketText.match(ROOM_TYPE_RE)?.[1]?.trim() || '';
+  const breakfast = ticketText.match(BREAKFAST_RE)?.[0] || '';
+  const staySpan = ticketText.match(/\d{1,2}\s*间\s*\d{1,2}\s*晚/)?.[0].replace(/\s+/g, '')
+    || ticketText.match(/共\s*\d{1,2}\s*晚/)?.[0].replace(/\s+/g, '')
+    || '';
+  const parts: string[] = [];
+  if (roomType) parts.push(roomType);
+  if (breakfast && !roomType.includes(breakfast)) parts.push(breakfast);
+  if (staySpan && !roomType.includes(staySpan)) parts.push(staySpan);
+  return parts.join(' · ');
+}
+
+function addIsoDays(isoDate: string, delta: number): string {
+  const d = new Date(`${isoDate}T00:00:00Z`);
+  if (!Number.isFinite(d.getTime())) return '';
+  d.setUTCDate(d.getUTCDate() + delta);
+  return d.toISOString().slice(0, 10);
+}
+
+/** 携程/美团/飞猪/华住等主流酒店截图常只写“03月24日 入住 03月26日 离店”而不带年份；补全年份与晚数。 */
+function extractHotelDates(scheduleText: string, planContext: unknown): { date: string; endDate: string } {
+  const strict = [...new Set(bookingDates(scheduleText, planContext))];
+  let date = strict[0] || '';
+  let endDate = strict.length >= 2 ? strict[1] : '';
+
+  if (!date && /(?:入住|离店|退房|共\s*\d{1,2}\s*晚|\d{1,2}\s*间\s*\d{1,2}\s*晚)/.test(scheduleText)) {
+    const yearNow = new Date().getFullYear();
+    const rawMd = Array.from(scheduleText.matchAll(DATE), ([, y, m, d]) => ({
+      year: y ? Number(y) : yearNow,
+      month: Number(m),
+      day: Number(d),
+    })).filter((x) => x.month >= 1 && x.month <= 12 && x.day >= 1 && x.day <= 31);
+    const toIso = (y: number, m: number, d: number) => {
+      const iso = `${y}-${String(m).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
+      const parsed = new Date(`${iso}T00:00:00Z`);
+      return Number.isFinite(parsed.getTime()) && parsed.toISOString().slice(0, 10) === iso ? iso : '';
+    };
+    if (rawMd.length >= 1) {
+      date = toIso(rawMd[0].year, rawMd[0].month, rawMd[0].day);
+      if (rawMd.length >= 2) {
+        const nextYear = rawMd[1].year === yearNow && rawMd[1].month < rawMd[0].month ? yearNow + 1 : rawMd[1].year;
+        const candEnd = toIso(nextYear, rawMd[1].month, rawMd[1].day);
+        if (candEnd && candEnd > date) endDate = candEnd;
+      }
+    }
+  }
+
+  if (date && !endDate) {
+    const nightsMatch = scheduleText.match(/(?:共\s*|\d{1,2}\s*间\s*)(\d{1,2})\s*晚/);
+    const nights = nightsMatch ? Number(nightsMatch[1]) : 0;
+    if (nights >= 1 && nights <= 30) {
+      endDate = addIsoDays(date, nights);
+    }
+  }
+
+  return { date, endDate };
+}
+
 /** 从设备内 OCR 结果提取可核对的票面字段。未知的日期、金额和地点保持空白。 */
 export function bookingFromOcr(text: string, planContext: unknown): BookingRecord {
   const lines = text.normalize('NFKC').split(/\r?\n/).map((line) => line
@@ -388,15 +490,16 @@ export function bookingFromOcr(text: string, planContext: unknown): BookingRecor
   const isPaperTicket = PAPER_TICKET_CUE.test(ticketText);
   const knownFlightCodes = extractFlightCodes(coreText).filter((c) => KNOWN_AIRLINE_CODES.has(c.slice(0, 2)));
   const flight = FLIGHT_CUE.test(ticketText) || (!isPaperTicket && knownFlightCodes.length > 0 && !/火车票|高铁|动车|铁路|检票口/.test(ticketText));
+  const isHotelCue = !flight && !isPaperTicket && HOTEL_CUE.test(ticketText) && !/火车票|高铁|动车|铁路|检票口/.test(ticketText);
 
   let code = '';
-  const routeLineMatch = !flight ? extractTrainRouteFromLines(coreLines, '') : null;
+  const routeLineMatch = !flight && !isHotelCue ? extractTrainRouteFromLines(coreLines, '') : null;
 
   if (flight) {
     const flightCodes = extractFlightCodes(coreText);
     // 航司代码共享（如 MU5801 / FM9101）或单张登机牌优先取首个已知航司代码；不再误报多个航班
     code = flightCodes[0] || '';
-  } else {
+  } else if (!isHotelCue) {
     const codeSet = new Set(Array.from(coreText.matchAll(TRAIN_CODE), (match) => match[0].replace(/\s/g, '').toUpperCase()));
     if (codeSet.size > 1 && !(isPaperTicket && routeLineMatch?.code)) {
       throw new Error('截图里有多个车次或航班，请裁切到一张票据再识别');
@@ -406,14 +509,14 @@ export function bookingFromOcr(text: string, planContext: unknown): BookingRecor
 
   let kind: BookingKind = 'other';
   if (flight) kind = 'flight';
+  else if (isHotelCue) kind = 'hotel';
   else if (code || isPaperTicket || /火车票|车次|铁路|检票口|高铁|动车/.test(ticketText)) kind = 'train';
   else if (/酒店|民宿|入住|退房/.test(ticketText)) kind = 'hotel';
   else if (/门票|景区|入场券|演出/.test(ticketText)) kind = 'ticket';
 
-  const hotelName = kind === 'hotel'
-    ? labeled(ticketLines, /^(?:酒店名称|住宿名称|酒店)\s*:\s*/) || ticketLines.find((line) => /^[\u3400-\u9fff\w()· -]{2,50}(?:酒店|民宿|宾馆)$/.test(line)) || ''
-    : '';
+  const hotelName = kind === 'hotel' ? extractHotelName(ticketLines, coreLines) : '';
   const ticketName = kind === 'ticket' ? labeled(ticketLines, /^(?:景点(?:名称)?|景区(?:名称)?|门票名称|演出名称|项目名称)\s*:\s*/) : '';
+  const hotelCity = kind === 'hotel' ? extractHotelCity(hotelName, coreLines) : '';
 
   let fromLocation = '';
   let toLocation = '';
@@ -457,6 +560,7 @@ export function bookingFromOcr(text: string, planContext: unknown): BookingRecor
 
   // 下单和付款时间不能当成出发时间。纸质车票仅有发车时刻（如 11:56开），也应准确提取。
   const scheduleText = coreLines.filter((line) => !/下单时间|付款时间|支付时间|订单创建|出票时间|购票时间|值机截止|登机时间/.test(line)).join('\n');
+  const hotelDates = kind === 'hotel' ? extractHotelDates(scheduleText, planContext) : null;
   const dates = [...new Set(bookingDates(scheduleText, planContext))];
   const times = scheduleText.match(TIME) ?? [];
   const departWithKai = scheduleText.match(/\b([01]?\d|2[0-3]):([0-5]\d)\s*开/);
@@ -470,7 +574,7 @@ export function bookingFromOcr(text: string, planContext: unknown): BookingRecor
     || (times.length >= 2 && !departWithKai ? (times[1] || '') : ''),
   );
 
-  const amountMatch = ticketText.match(/(?:票价|实付(?:金额)?|支付金额|订单金额|总价|合计)\s*:?\s*[¥￥]?\s*(\d+(?:,\d{3})*(?:\.\d{1,2})?)/)
+  const amountMatch = ticketText.match(/(?:票价|实付(?:金额|款)?|在线付|到店付|支付金额|订单金额|订单总额|房费|总价|应付|合计)\s*:?\s*[¥￥]?\s*(\d+(?:,\d{3})*(?:\.\d{1,2})?)/)
     ?? ticketText.match(/[¥￥]\s*(\d+(?:,\d{3})*(?:\.\d{1,2})?)/)
     ?? coreLines
       .filter((line) => !/优惠|立减|满减|手续费|退票费|机建|燃油/.test(line))
@@ -479,15 +583,18 @@ export function bookingFromOcr(text: string, planContext: unknown): BookingRecor
   const amount = amountMatch ? Number(amountMatch[1].replaceAll(',', '')) : NaN;
 
   const seatOrRoom = kind === 'hotel'
-    ? labeled(ticketLines, /^(?:房型|房间类型)\s*:\s*/)
+    ? extractHotelRoomInfo(ticketText, ticketLines)
     : kind === 'flight'
       ? extractFlightSeatGateInfo(ticketText, ticketLines)
       : extractTrainSeatGateInfo(ticketText, ticketLines, kind === 'train' && isPaperTicket);
 
+  const resolvedDate = kind === 'hotel' ? (hotelDates?.date || '') : (dates.length <= 2 ? dates[0] || '' : '');
+  const resolvedEndDate = kind === 'hotel' ? (hotelDates?.endDate || '') : (dates.length === 2 ? dates[1] : '');
+
   return {
     id: createLocalId(), kind, code, fromLocation, toLocation, hotelName,
     title: hotelName || ticketName || [code, [fromLocation, toLocation].filter(Boolean).join(' → ')].filter(Boolean).join(' '),
-    date: dates.length <= 2 ? dates[0] || '' : '', endDate: dates.length === 2 ? dates[1] : '', startTime, endTime, city: '',
+    date: resolvedDate, endDate: resolvedEndDate, startTime, endTime, city: hotelCity,
     amountYuan: Number.isFinite(amount) ? amount : null,
     seatOrRoom, note: '', createdAt: new Date().toISOString(),
   };

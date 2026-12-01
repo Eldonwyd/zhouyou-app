@@ -141,4 +141,32 @@ assert.equal(boardingPass.date, '2026-03-24');
 assert.equal(boardingPass.startTime, '09:40');
 assert.equal(boardingPass.seatOrRoom, '经济舱 · 18A · 登机口C12');
 
-console.log('On-device booking extraction: order types, paper tickets, flights, dates, prices, and ambiguous screenshots OK');
+// 携程酒店订单截图（含分店括号、无年份入住/离店日期、房型与含双早）
+const ctripHotel = bookingFromOcr(`携程酒店 订单已确认
+全季酒店(南京新街口店)
+03月24日 入住  03月26日 离店  共2晚
+高级大床房 含双早 1间2晚
+在线付 ￥798`, null);
+assert.equal(ctripHotel.kind, 'hotel');
+assert.equal(ctripHotel.hotelName, '全季酒店(南京新街口店)');
+assert.equal(ctripHotel.city, '南京');
+assert.match(ctripHotel.date, /^\d{4}-03-24$/);
+assert.match(ctripHotel.endDate, /^\d{4}-03-26$/);
+assert.equal(ctripHotel.amountYuan, 798);
+assert.equal(ctripHotel.seatOrRoom, '高级大床房 · 含双早 · 1间2晚');
+
+// 美团民宿 / 亚朵酒店订单截图（完整年份、实付款与房型）
+const meituanHotel = bookingFromOcr(`美团酒店
+亚朵酒店（宜昌万达广场店）
+2026年05月01日 入住  共3晚
+几木双床房 不含早
+实付款 ¥1120.5`, null);
+assert.equal(meituanHotel.kind, 'hotel');
+assert.equal(meituanHotel.hotelName, '亚朵酒店(宜昌万达广场店)');
+assert.equal(meituanHotel.city, '宜昌');
+assert.equal(meituanHotel.date, '2026-05-01');
+assert.equal(meituanHotel.endDate, '2026-05-04');
+assert.equal(meituanHotel.amountYuan, 1120.5);
+assert.equal(meituanHotel.seatOrRoom, '几木双床房 · 不含早 · 共3晚');
+
+console.log('On-device booking extraction: order types, paper tickets, flights, hotels, dates, prices, and ambiguous screenshots OK');

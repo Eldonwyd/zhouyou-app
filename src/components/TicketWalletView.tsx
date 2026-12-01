@@ -38,7 +38,7 @@ interface ExportPreview {
 }
 
 /** 定制矢量图标（替代系统彩色 emoji，确保跨平台风格统一精致） */
-function TicketSvgIcon({ name, size = 16 }: { name: 'ticket' | 'route' | 'download' | 'plus' | 'train' | 'flight' | 'toll' | 'bus' | 'ferry' | 'stub' | 'collage' | 'scan' | 'camera' | 'swap' | 'check' | 'alert'; size?: number }) {
+function TicketSvgIcon({ name, size = 16 }: { name: 'ticket' | 'route' | 'download' | 'plus' | 'train' | 'flight' | 'hotel' | 'toll' | 'bus' | 'ferry' | 'stub' | 'collage' | 'scan' | 'camera' | 'swap' | 'check' | 'alert'; size?: number }) {
   const common = { width: size, height: size, viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor', strokeWidth: 1.85, strokeLinecap: 'round' as const, strokeLinejoin: 'round' as const, 'aria-hidden': true };
   switch (name) {
     case 'ticket':
@@ -55,6 +55,8 @@ function TicketSvgIcon({ name, size = 16 }: { name: 'ticket' | 'route' | 'downlo
       return <svg {...common}><rect x="5" y="3" width="14" height="14" rx="3" /><path d="M5 10h14M9 14h.01M15 14h.01M8 17l-2 4M16 17l2 4" /></svg>;
     case 'flight':
       return <svg {...common}><path d="M17.8 19.2 16 11l3.5-3.5a1.5 1.5 0 0 0-2.1-2.1L14 8.8 5.8 7 4 8.8l6.2 3.1-2.8 2.8-2.6-.5-1.3 1.3 3.4 1.8 1.8 3.4 1.3-1.3-.5-2.6 2.8-2.8 3.1 6.2Z" /></svg>;
+    case 'hotel':
+      return <svg {...common}><path d="M4 20V6a2 2 0 0 1 2-2h12a2 2 0 0 1 2 2v14" /><path d="M2 20h20M9 20v-4h6v4M8 8h2M14 8h2M8 12h2M14 12h2" /></svg>;
     case 'toll':
       return <svg {...common}><path d="M4 19 8 5h8l4 14" /><path d="M12 7v3m0 4v3" /></svg>;
     case 'bus':
@@ -148,7 +150,7 @@ export function LiveSkeuoTicketImage({
   onClick?: () => void;
 }) {
   const [src, setSrc] = useState<string>('');
-  const ticketKey = `${ticket.id}|${ticket.kind}|${ticket.fromPlace}|${ticket.toPlace}|${ticket.date}|${ticket.time}|${ticket.code}|${ticket.seatOrGate}|${ticket.price}|${ticket.passenger}|${ticket.note}|${ticket.tripLabel}`;
+  const ticketKey = `${ticket.id}|${ticket.kind}|${ticket.fromPlace}|${ticket.toPlace}|${ticket.date}|${ticket.endDate || ''}|${ticket.time}|${ticket.code}|${ticket.seatOrGate}|${ticket.price}|${ticket.passenger}|${ticket.note}|${ticket.tripLabel}`;
 
   useEffect(() => {
     let active = true;
@@ -183,6 +185,7 @@ function emptyDraft(trips: Journey[], defaultTripId?: string | null): Omit<Trave
     tripId: trip?.id ?? null,
     tripLabel: trip?.title ?? '',
     date: trip?.startDate ?? localDay(new Date()),
+    endDate: '',
     time: '09:00',
     arriveTime: '',
     fromPlace: '',
@@ -766,9 +769,10 @@ export function AchievementsTicketShowcase({
   );
 }
 
-const KIND_ICON_MAP: Record<TicketKind, 'train' | 'flight' | 'toll' | 'bus' | 'ferry' | 'stub'> = {
+const KIND_ICON_MAP: Record<TicketKind, 'train' | 'flight' | 'hotel' | 'toll' | 'bus' | 'ferry' | 'stub'> = {
   train: 'train',
   flight: 'flight',
+  hotel: 'hotel',
   toll: 'toll',
   bus: 'bus',
   ferry: 'ferry',
@@ -889,6 +893,7 @@ export default function TicketWalletView({ trips, initialTripId = null, lockedTr
       tripId: ticket.tripId,
       tripLabel: ticket.tripLabel,
       date: ticket.date,
+      endDate: ticket.endDate ?? '',
       time: ticket.time,
       arriveTime: ticket.arriveTime,
       fromPlace: ticket.fromPlace,
@@ -1026,18 +1031,29 @@ export default function TicketWalletView({ trips, initialTripId = null, lockedTr
         AbortSignal.timeout(95000),
         (stage) => setScanStatus(stage),
       );
-      const first = result.bookings?.find((b) => b.kind === 'train' || b.kind === 'flight' || b.kind === 'ticket');
-      if (!first) throw new Error('未在图片中识别到车票、航班或门票信息');
-      const nextKind: TicketKind = first.kind === 'flight' ? 'flight' : first.kind === 'ticket' ? 'ticket' : 'train';
-      const nextFrom = first.fromLocation || first.city || '';
-      const nextTo = first.toLocation || (first.kind === 'ticket' ? first.title : '') || '';
+      const first = result.bookings?.find((b) => b.kind === 'train' || b.kind === 'flight' || b.kind === 'hotel' || b.kind === 'ticket');
+      if (!first) throw new Error('未在图片中识别到车票、航班、酒店或门票信息');
+      const nextKind: TicketKind = first.kind === 'flight'
+        ? 'flight'
+        : first.kind === 'hotel'
+          ? 'hotel'
+          : first.kind === 'ticket'
+            ? 'ticket'
+            : 'train';
+      const nextFrom = first.kind === 'hotel'
+        ? (first.city || first.fromLocation || '')
+        : (first.fromLocation || first.city || '');
+      const nextTo = first.kind === 'hotel'
+        ? (first.hotelName || first.title || first.toLocation || '')
+        : (first.toLocation || (first.kind === 'ticket' ? first.title : '') || '');
       setDraft((prev) => ({
         ...prev,
         kind: nextKind,
         fromPlace: nextFrom || prev.fromPlace,
         toPlace: nextTo || prev.toPlace,
         date: first.date || prev.date,
-        time: first.startTime || prev.time,
+        endDate: first.endDate || prev.endDate || '',
+        time: first.startTime || (nextKind === 'hotel' ? '' : prev.time),
         arriveTime: first.endTime || prev.arriveTime,
         code: first.code || prev.code,
         seatOrGate: first.seatOrRoom || prev.seatOrGate,
@@ -1047,12 +1063,20 @@ export default function TicketWalletView({ trips, initialTripId = null, lockedTr
         setPriceText(String(first.amountYuan));
       }
       const badges: string[] = [];
-      if (first.code) badges.push(first.code);
-      if (nextFrom || nextTo) badges.push([nextFrom, nextTo].filter(Boolean).join(' → '));
-      if (first.date) badges.push(first.startTime ? `${first.date} ${first.startTime}` : first.date);
-      else if (first.startTime) badges.push(first.startTime);
-      if (first.amountYuan != null && Number.isFinite(first.amountYuan)) badges.push(`¥${first.amountYuan}`);
-      if (first.seatOrRoom) badges.push(first.seatOrRoom);
+      if (nextKind === 'hotel') {
+        if (nextTo) badges.push(nextTo);
+        if (nextFrom) badges.push(nextFrom);
+        if (first.date) badges.push(first.endDate ? `${first.date} → ${first.endDate}` : `${first.date} 入住`);
+        if (first.amountYuan != null && Number.isFinite(first.amountYuan)) badges.push(`¥${first.amountYuan}`);
+        if (first.seatOrRoom) badges.push(first.seatOrRoom);
+      } else {
+        if (first.code) badges.push(first.code);
+        if (nextFrom || nextTo) badges.push([nextFrom, nextTo].filter(Boolean).join(' → '));
+        if (first.date) badges.push(first.startTime ? `${first.date} ${first.startTime}` : first.date);
+        else if (first.startTime) badges.push(first.startTime);
+        if (first.amountYuan != null && Number.isFinite(first.amountYuan)) badges.push(`¥${first.amountYuan}`);
+        if (first.seatOrRoom) badges.push(first.seatOrRoom);
+      }
       setScanBadges(badges);
       setScanStatus(`已自动识别并填入${result.providerLabel ? `（${result.providerLabel}）` : ''}，核对后点「收入票夹」即可`);
     } catch (error) {
@@ -1354,7 +1378,7 @@ export default function TicketWalletView({ trips, initialTripId = null, lockedTr
                 <p>
                   {parsingShot
                     ? (scanStatus || t('正在增强票面文字并提取字段…', 'Enhancing contrast and reading text…'))
-                    : t('支持 12306 订单截图、蓝色报销凭证/纪念票、红色纸质火车票与登机牌', 'Supports 12306 screenshots, blue/red paper train tickets, and boarding passes')}
+                    : t('支持 12306/携程/美团/飞猪/华住/亚朵等订单截图、蓝/红纸质火车票与登机牌', 'Supports 12306, Ctrip, Meituan, Fliggy hotel/flight screenshots & paper train tickets')}
                 </p>
               </div>
 
@@ -1463,8 +1487,27 @@ export default function TicketWalletView({ trips, initialTripId = null, lockedTr
               </label>
             )}
 
-            {/* 起终点配对卡片 + 一键互换 */}
-            {draft.kind !== 'ticket' ? (
+            {/* 起终点配对卡片（交通票）或 酒店/景点专属字段 */}
+            {draft.kind === 'hotel' ? (
+              <>
+                <label className="ticket-editor-span">
+                  {t('酒店 / 民宿名称', 'Hotel / Homestay Name')}
+                  <input
+                    value={draft.toPlace}
+                    placeholder={kindMeta.toPlaceholder}
+                    onChange={(e) => setDraft((prev) => ({ ...prev, toPlace: e.target.value }))}
+                  />
+                </label>
+                <label className="ticket-editor-span">
+                  {t('所在城市 / 商圈（可选）', 'City / District (optional)')}
+                  <input
+                    value={draft.fromPlace}
+                    placeholder={kindMeta.fromPlaceholder}
+                    onChange={(e) => setDraft((prev) => ({ ...prev, fromPlace: e.target.value }))}
+                  />
+                </label>
+              </>
+            ) : draft.kind !== 'ticket' ? (
               <div className="ticket-route-pair-card ticket-editor-span">
                 <label className="ticket-route-pair-field">
                   <span>{draft.kind === 'toll' ? t('入口收费站 / 出发城', 'Entry / Origin') : t('出发地 / 车站 / 机场', 'Departure')}</span>
@@ -1515,21 +1558,32 @@ export default function TicketWalletView({ trips, initialTripId = null, lockedTr
 
             <div className="ticket-pair-row ticket-editor-span">
               <label>
-                {t('出行日期', 'Date')}
+                {draft.kind === 'hotel' ? t('入住日期', 'Check-in Date') : t('出行日期', 'Date')}
                 <ThemedDatePicker
                   value={draft.date}
-                  title={t('选择票据日期', 'Select Ticket Date')}
+                  title={draft.kind === 'hotel' ? t('选择入住日期', 'Select Check-in Date') : t('选择票据日期', 'Select Ticket Date')}
                   onChange={(val) => setDraft((prev) => ({ ...prev, date: val }))}
                 />
               </label>
-              <label>
-                {t('出发时间（可选）', 'Time')}
-                <input
-                  value={draft.time}
-                  placeholder="如 11:56"
-                  onChange={(e) => setDraft((prev) => ({ ...prev, time: e.target.value }))}
-                />
-              </label>
+              {draft.kind === 'hotel' ? (
+                <label>
+                  {t('离店日期（可选）', 'Check-out Date')}
+                  <ThemedDatePicker
+                    value={draft.endDate || ''}
+                    title={t('选择离店日期', 'Select Check-out Date')}
+                    onChange={(val) => setDraft((prev) => ({ ...prev, endDate: val }))}
+                  />
+                </label>
+              ) : (
+                <label>
+                  {t('出发时间（可选）', 'Time')}
+                  <input
+                    value={draft.time}
+                    placeholder="如 11:56"
+                    onChange={(e) => setDraft((prev) => ({ ...prev, time: e.target.value }))}
+                  />
+                </label>
+              )}
             </div>
 
             {draft.kind !== 'train' && draft.kind !== 'flight' && (
@@ -1646,6 +1700,9 @@ export default function TicketWalletView({ trips, initialTripId = null, lockedTr
               </button>
               <button type="button" className="secondary ticket-icon-btn" onClick={() => openNewEditor('flight')}>
                 <TicketSvgIcon name="flight" size={15} /><span>记一张登机牌</span>
+              </button>
+              <button type="button" className="secondary ticket-icon-btn" onClick={() => openNewEditor('hotel')}>
+                <TicketSvgIcon name="hotel" size={15} /><span>记一晚酒店</span>
               </button>
               <button type="button" className="secondary ticket-icon-btn" onClick={() => openNewEditor('toll')}>
                 <TicketSvgIcon name="toll" size={15} /><span>记一笔过路费</span>

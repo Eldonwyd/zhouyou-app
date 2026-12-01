@@ -2,22 +2,23 @@ import type { BookingRecord } from './planner-types';
 import { loadNationalMap, loadProvinceMap } from './map-data';
 import { CHINA_PLACE_COORDS } from './china-places';
 
-export type TicketKind = 'train' | 'flight' | 'toll' | 'bus' | 'ferry' | 'ticket';
+export type TicketKind = 'train' | 'flight' | 'hotel' | 'toll' | 'bus' | 'ferry' | 'ticket';
 
 export interface TravelTicket {
   id: string;
   kind: TicketKind;
   tripId: string | null;
   tripLabel: string;
-  date: string; // YYYY-MM-DD
+  date: string; // YYYY-MM-DD（酒店为入住日期）
+  endDate?: string; // YYYY-MM-DD（酒店离店日期）
   time: string; // HH:mm
   arriveTime: string;
-  fromPlace: string;
-  toPlace: string;
-  code: string; // 车次 / 航班号 / 高速编号 / 场馆
-  seatOrGate: string; // 座位 / 检票口 / 舱位 / 车型ETC
+  fromPlace: string; // 酒店为所在城市/商圈
+  toPlace: string; // 酒店为酒店/民宿名称
+  code: string; // 车次 / 航班号 / 确认号 / 高速编号 / 场馆
+  seatOrGate: string; // 座位 / 检票口 / 房型含早 / 舱位 / 车型ETC
   price: number;
-  passenger: string; // 乘客 / 车牌号
+  passenger: string; // 乘客 / 入住人 / 车牌号
   note: string;
   createdAt: string;
 }
@@ -68,6 +69,21 @@ export const TICKET_KIND_META: Record<TicketKind, TicketKindMeta> = {
     passengerLabel: '登机人（可选）',
     passengerPlaceholder: '如 WANG / XIAOMING',
     routeColor: '#0284c7',
+  },
+  hotel: {
+    kind: 'hotel',
+    label: '酒店 / 民宿',
+    shortLabel: '住宿',
+    icon: '🏨',
+    fromPlaceholder: '例如：南京 · 新街口',
+    toPlaceholder: '例如：全季酒店（南京新街口店）',
+    codeLabel: '确认号 / 订单号（可选）',
+    codePlaceholder: '如 携程 / 美团 / 华住订单号',
+    seatLabel: '房型 / 含早 / 间夜',
+    seatPlaceholder: '如 高级大床房 · 含双早 · 1间2晚',
+    passengerLabel: '入住人（可选）',
+    passengerPlaceholder: '如 王小明',
+    routeColor: '#b45309',
   },
   toll: {
     kind: 'toll',
@@ -131,7 +147,7 @@ export const TICKET_KIND_META: Record<TicketKind, TicketKindMeta> = {
   },
 };
 
-export const TICKET_KINDS: TicketKind[] = ['train', 'flight', 'toll', 'bus', 'ferry', 'ticket'];
+export const TICKET_KINDS: TicketKind[] = ['train', 'flight', 'hotel', 'toll', 'bus', 'ferry', 'ticket'];
 
 const STORAGE_KEY = 'zhouyou-ticket-wallet-v1';
 
@@ -157,17 +173,17 @@ export function saveTicketsToStorage(tickets: TravelTicket[]): void {
   }
 }
 
-/** 将行程中导入的车票 / 航班 / 门票预订自动同步写入出行票夹（按 booking ID 幂等更新）。 */
+/** 将行程中导入的车票 / 航班 / 酒店 / 门票预订自动同步写入出行票夹（按 booking ID 幂等更新）。 */
 export function upsertBookingToTicketWallet(
   booking: BookingRecord,
   tripId: string | null,
   tripLabel: string,
 ): boolean {
-  if (booking.kind !== 'train' && booking.kind !== 'flight' && booking.kind !== 'ticket') {
+  if (booking.kind !== 'train' && booking.kind !== 'flight' && booking.kind !== 'hotel' && booking.kind !== 'ticket') {
     return false;
   }
-  const fromPlace = (booking.fromLocation || booking.city || '').trim();
-  const toPlace = (booking.toLocation || booking.title || '').trim();
+  const fromPlace = (booking.kind === 'hotel' ? (booking.city || booking.fromLocation || '') : (booking.fromLocation || booking.city || '')).trim();
+  const toPlace = (booking.kind === 'hotel' ? (booking.hotelName || booking.title || booking.toLocation || '') : (booking.toLocation || booking.title || '')).trim();
   if (!fromPlace && !toPlace) return false;
   const walletId = `booking:${booking.id}`;
   const existing = loadTicketsFromStorage();
@@ -178,6 +194,7 @@ export function upsertBookingToTicketWallet(
     tripId: tripId ?? prev?.tripId ?? null,
     tripLabel: tripLabel.trim() || prev?.tripLabel || '',
     date: booking.date || prev?.date || '',
+    endDate: booking.endDate || prev?.endDate || '',
     time: booking.startTime || prev?.time || '',
     arriveTime: booking.endTime || prev?.arriveTime || '',
     fromPlace,
@@ -300,6 +317,7 @@ export function extractRouteSegments(tickets: TravelTicket[]): RouteSegment[] {
   const ordered = [...tickets].sort((a, b) => `${a.date} ${a.time}`.localeCompare(`${b.date} ${b.time}`));
   const segments: RouteSegment[] = [];
   for (const ticket of ordered) {
+    if (ticket.kind === 'hotel' || ticket.kind === 'ticket') continue;
     const from = resolvePlaceCoord(ticket.fromPlace);
     const to = resolvePlaceCoord(ticket.toPlace);
     if (from && to && (from.cityName !== to.cityName || haversineKm(from.coord, to.coord) > 5)) {
@@ -539,6 +557,109 @@ function drawTicketCardOnCanvas(ctx: CanvasRenderingContext2D, ticket: TravelTic
     ctx.fillText(`${(ticket.fromPlace || '').slice(0, 5)} → ${(ticket.toPlace || '').slice(0, 5)}`, stubX + 20, 146);
     drawBarcode(ctx, stubX + 18, 174, 176, 52, ticket.id + ticket.fromPlace + ticket.toPlace, '#0f2540');
     drawStamp(ctx, stubX - 58, 206, 30, 'AIR', 'BOARDED', '#0369a1');
+  } else if (ticket.kind === 'hotel') {
+    // 精品酒店房卡 / 入住凭证拟物卡（暖棕古铜金 + 奶油亚麻纸质感）
+    drawRoundedRect(ctx, 0, 0, w, h, 18);
+    const bgGrad = ctx.createLinearGradient(0, 0, w, h);
+    bgGrad.addColorStop(0, '#fffdf8');
+    bgGrad.addColorStop(0.6, '#fcf6eb');
+    bgGrad.addColorStop(1, '#f4e8d4');
+    ctx.fillStyle = bgGrad;
+    ctx.fill();
+    ctx.strokeStyle = '#c89b62';
+    ctx.lineWidth = 2;
+    ctx.stroke();
+
+    // 顶部古铜金深棕饰带
+    ctx.save();
+    drawRoundedRect(ctx, 0, 0, w, h, 18);
+    ctx.clip();
+    const topGrad = ctx.createLinearGradient(0, 0, w, 0);
+    topGrad.addColorStop(0, '#3a2618');
+    topGrad.addColorStop(0.68, '#5a3a22');
+    topGrad.addColorStop(1, '#b68242');
+    ctx.fillStyle = topGrad;
+    ctx.fillRect(0, 0, w, 54);
+    ctx.restore();
+
+    // 计算入住晚数
+    let nights = 0;
+    if (ticket.date && ticket.endDate) {
+      const ms = Date.parse(`${ticket.endDate}T00:00:00Z`) - Date.parse(`${ticket.date}T00:00:00Z`);
+      if (Number.isFinite(ms) && ms > 0) nights = Math.round(ms / 86400000);
+    }
+
+    ctx.fillStyle = '#f8e6c8';
+    ctx.font = '800 17px "PingFang SC", "Microsoft YaHei", sans-serif';
+    ctx.fillText('HOTEL STAY · 酒店入住凭证', 26, 34);
+    ctx.textAlign = 'right';
+    ctx.fillStyle = '#fff9ee';
+    ctx.font = '700 15px "PingFang SC", sans-serif';
+    ctx.fillText(nights > 0 ? `${nights} NIGHTS · 共 ${nights} 晚` : (ticket.fromPlace || 'HOTEL'), w - 26, 34);
+    ctx.textAlign = 'left';
+
+    // 右侧房卡副区虚线
+    const stubX = w - 215;
+    ctx.strokeStyle = '#d9c2a3';
+    ctx.lineWidth = 1.6;
+    ctx.setLineDash([5, 5]);
+    ctx.beginPath(); ctx.moveTo(stubX, 64); ctx.lineTo(stubX, h - 14); ctx.stroke();
+    ctx.setLineDash([]);
+
+    // 酒店全名与城市标签
+    const hotelTitle = (ticket.toPlace || ticket.fromPlace || '精品酒店').slice(0, 18);
+    ctx.fillStyle = '#2c1d12';
+    ctx.font = hotelTitle.length > 12 ? '800 24px "PingFang SC", "Microsoft YaHei", sans-serif' : '800 28px "PingFang SC", "Microsoft YaHei", sans-serif';
+    ctx.fillText(hotelTitle, 28, 98);
+
+    if (ticket.fromPlace && ticket.fromPlace !== ticket.toPlace) {
+      ctx.fillStyle = '#8b5e34';
+      ctx.font = '600 14px "PingFang SC", sans-serif';
+      ctx.fillText(`📍 ${ticket.fromPlace.slice(0, 26)}`, 28, 124);
+    }
+
+    // 入住 / 离店日期卡片条
+    drawRoundedRect(ctx, 28, 138, stubX - 54, 52, 10);
+    ctx.fillStyle = 'rgba(182, 130, 66, 0.1)';
+    ctx.fill();
+    ctx.strokeStyle = 'rgba(182, 130, 66, 0.32)';
+    ctx.lineWidth = 1;
+    ctx.stroke();
+
+    ctx.fillStyle = '#7c5d41';
+    ctx.font = '600 11px "PingFang SC", sans-serif';
+    ctx.fillText('CHECK-IN 入住', 42, 156);
+    ctx.fillText('CHECK-OUT 离店', 228, 156);
+    ctx.fillStyle = '#2c1d12';
+    ctx.font = '700 16px "PingFang SC", sans-serif';
+    ctx.fillText(ticket.date || '待定', 42, 179);
+    ctx.fillText(ticket.endDate || (nights > 0 ? '' : '次日'), 228, 179);
+    ctx.fillStyle = '#b68242';
+    ctx.font = '700 14px sans-serif';
+    ctx.fillText('──▶', 176, 178);
+
+    // 房型与入住人
+    ctx.fillStyle = '#4a3525';
+    ctx.font = '600 14px "PingFang SC", sans-serif';
+    ctx.fillText((ticket.seatOrGate || '标准客房').slice(0, 28), 28, 214);
+    ctx.fillStyle = '#7c6552';
+    ctx.font = '500 13px "PingFang SC", sans-serif';
+    ctx.fillText([ticket.passenger ? `入住人：${ticket.passenger}` : '', ticket.code ? `单号：${ticket.code}` : '', ticket.note].filter(Boolean).join(' · ').slice(0, 38) || '周游地图 · 住宿珍藏', 28, 236);
+
+    // 右侧房费与条码
+    ctx.fillStyle = '#8b5e34';
+    ctx.font = '600 12px "PingFang SC", sans-serif';
+    ctx.fillText('TOTAL STAY / 房费', stubX + 20, 90);
+    ctx.fillStyle = '#b45309';
+    ctx.font = '800 28px "PingFang SC", sans-serif';
+    ctx.fillText(`¥ ${Number(ticket.price || 0).toFixed(0)}`, stubX + 20, 126);
+    if (ticket.time) {
+      ctx.fillStyle = '#6b5340';
+      ctx.font = '600 12px "PingFang SC", sans-serif';
+      ctx.fillText(`${ticket.time} 后办理入住`, stubX + 20, 150);
+    }
+    drawBarcode(ctx, stubX + 18, 174, 176, 50, ticket.id + ticket.toPlace + ticket.date, '#3a2618');
+    drawStamp(ctx, stubX - 58, 206, 30, 'HOTEL', 'CHECK-IN', '#b45309');
   } else if (ticket.kind === 'toll') {
     // 高速过路费机打热敏票
     drawRoundedRect(ctx, 0, 0, w, h, 10);
