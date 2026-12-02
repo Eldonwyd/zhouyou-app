@@ -2691,7 +2691,10 @@ function normalizeMobilePlanContent(
   } catch {
     filled = content;
   }
-  validatePlannerContent(filled);
+  // patchMode 下只包含局部修改的 1~N 天（天数小于总行程天数），合并回完整行程后再由 revisePlanner 统一做全量校验
+  if (!patchMode) {
+    validatePlannerContent(filled);
+  }
   return filled;
 }
 
@@ -4292,14 +4295,24 @@ async function prefetchMobilePlanPhotos(content: PlannerContent, budgetMs = 4500
       const nextTitle = typeof meta.title === 'string' && meta.title.trim() ? meta.title.trim() : merged.title;
       const nextSummary = typeof meta.summary === 'string' && meta.summary.trim() ? meta.summary.trim() : merged.summary;
 
-      // 同步途经城市列表：优先采纳 AI 显式返回的 cities，同时补齐每日行程中出现的新城市
+      // 同步途经城市列表：优先复用原行程中已有城市的精确行政区划编码（避免县级市退回北京编码），再回退查表
+      const origCityByName = new Map<string, JourneyCity>();
+      for (const oc of orig.cities) {
+        const key = String(oc.name || '').trim();
+        if (key && !origCityByName.has(key)) origCityByName.set(key, oc);
+      }
       let nextCities: JourneyCity[] = Array.isArray(meta.cities) && meta.cities.length
         ? meta.cities
             .map((item) => {
-              if (typeof item === 'string') return lookupMobileCity(item);
+              if (typeof item === 'string') {
+                const name = item.trim();
+                return origCityByName.get(name) ?? lookupMobileCity(name);
+              }
               if (!item || typeof item !== 'object') return null;
               const obj = item as Record<string, unknown>;
-              return lookupMobileCity(String(obj.name ?? obj.city ?? ''), obj.code, obj.provinceCode);
+              const name = String(obj.name ?? obj.city ?? '').trim();
+              if (!obj.code && name && origCityByName.has(name)) return origCityByName.get(name)!;
+              return lookupMobileCity(name, obj.code, obj.provinceCode);
             })
             .filter((c): c is JourneyCity => Boolean(c))
         : [...merged.cities];
