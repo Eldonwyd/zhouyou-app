@@ -4162,6 +4162,92 @@ async function prefetchMobilePlanPhotos(content: PlannerContent, budgetMs = 4500
       return false;
     };
 
+    /** 全局唯一化活动 ID 与费用 ID：防止 patchDays / 单卡片局部修改生成的新编号与原行程其他天碰撞，导致 validatePlannerContent 报编号重复。 */
+    const ensureUniquePlanIds = (planContent: PlannerContent): PlannerContent => {
+      const usedActIds = new Set<string>();
+      const usedCostIds = new Set<string>();
+
+      // 先预占所有已锁定活动及其费用编号，确保 enforcePlannerScope 的锁定完整性校验永远不被破坏
+      for (const day of planContent.days) {
+        for (const act of day.activities) {
+          if (!act.locked) continue;
+          if (act.id) usedActIds.add(act.id);
+          for (const c of act.costs) {
+            if (c.id) usedCostIds.add(c.id);
+          }
+        }
+      }
+
+      const allocUnique = (preferred: string, fallbackPrefix: string, used: Set<string>): string => {
+        const base = preferred.trim() || fallbackPrefix;
+        if (!used.has(base)) {
+          used.add(base);
+          return base;
+        }
+        let n = 2;
+        while (used.has(`${fallbackPrefix}-${n}`)) n += 1;
+        const nextId = `${fallbackPrefix}-${n}`;
+        used.add(nextId);
+        return nextId;
+      };
+
+      const remappedDays = planContent.days.map((day, dIdx) => {
+        const dayNo = dIdx + 1;
+        const nextActivities = day.activities.map((act, aIdx) => {
+          if (act.locked) return act;
+          const actId = allocUnique(act.id || '', `d${dayNo}-a${aIdx + 1}`, usedActIds);
+          const localCostMap = new Map<string, string>();
+          const nextCosts = act.costs.map((c, cIdx) => {
+            const nextCid = allocUnique(c.id || '', `cost-${dayNo}-${aIdx + 1}-${cIdx + 1}`, usedCostIds);
+            if (c.id && c.id !== nextCid) localCostMap.set(c.id, nextCid);
+            return nextCid === c.id ? c : { ...c, id: nextCid };
+          });
+          const fixedCosts = localCostMap.size
+            ? nextCosts.map((c) => (c.includedIn && localCostMap.has(c.includedIn) ? { ...c, includedIn: localCostMap.get(c.includedIn)! } : c))
+            : nextCosts;
+          return { ...act, id: actId, costs: fixedCosts };
+        });
+
+        let nextLodging = day.lodging;
+        if (nextLodging) {
+          const nextLodgingCosts = nextLodging.costs.map((c, cIdx) => {
+            const nextCid = allocUnique(c.id || '', `lodging-${dayNo}-${cIdx + 1}`, usedCostIds);
+            return nextCid === c.id ? c : { ...c, id: nextCid };
+          });
+          nextLodging = { ...nextLodging, costs: nextLodgingCosts };
+        }
+
+        return { ...day, activities: nextActivities, lodging: nextLodging };
+      });
+
+      // 清理任何可能悬空的交通起止引用与费用 includedIn 引用
+      const finalDays = remappedDays.map((day) => ({
+        ...day,
+        activities: day.activities.map((act) => ({
+          ...act,
+          fromActivityId: act.fromActivityId && usedActIds.has(act.fromActivityId) ? act.fromActivityId : null,
+          toActivityId: act.toActivityId && usedActIds.has(act.toActivityId) ? act.toActivityId : null,
+          costs: act.costs.map((c) => (
+            c.includedIn && (!usedCostIds.has(c.includedIn) || c.includedIn === c.id)
+              ? { ...c, includedIn: null }
+              : c
+          )),
+        })),
+        lodging: day.lodging
+          ? {
+              ...day.lodging,
+              costs: day.lodging.costs.map((c) => (
+                c.includedIn && (!usedCostIds.has(c.includedIn) || c.includedIn === c.id)
+                  ? { ...c, includedIn: null }
+                  : c
+              )),
+            }
+          : null,
+      }));
+
+      return { ...planContent, days: finalDays };
+    };
+
     const syncDerivedPlanFields = (
       merged: PlannerContent,
       orig: PlannerContent,
@@ -4200,14 +4286,14 @@ async function prefetchMobilePlanPhotos(content: PlannerContent, budgetMs = 4500
             ? normalizeMobileUnvisitedHighlights(orig.unvisitedHighlights, primaryCity, merged.days)
             : undefined);
 
-      return preserveExistingPhotos({
+      return ensureUniquePlanIds(preserveExistingPhotos({
         ...merged,
         title: nextTitle,
         summary: nextSummary,
         cities: nextCities,
         warnings: cleanedWarnings,
         ...(nextUnvisited?.length ? { unvisitedHighlights: nextUnvisited } : {}),
-      }, orig);
+      }, orig));
     };
 
     const applyPatchDaysList = (
@@ -4293,14 +4379,14 @@ async function prefetchMobilePlanPhotos(content: PlannerContent, budgetMs = 4500
             locked: scopedActivity.locked,
             photo: keepPhoto,
           };
-          const mergedContent: PlannerContent = {
+          const mergedContent: PlannerContent = ensureUniquePlanIds({
             ...orig,
             days: orig.days.map((d, idx) =>
               idx === scopedDayIdx
                 ? { ...d, activities: d.activities.map((a) => (a.id === scopedActivity.id ? mergedAct : a)) }
                 : d,
             ),
-          };
+          });
           return {
             summary: String(parsed.summary || `已按要求调整「${mergedAct.title}」`),
             content: mergedContent,

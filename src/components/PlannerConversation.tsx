@@ -33,6 +33,9 @@ interface PlannerConversationProps {
   onExecutePollOption?: (prompt: string) => void;
   onNotice?: (message: string) => void;
   onError?: (message: string) => void;
+  error?: string;
+  onRetry?: () => void;
+  onDismissError?: () => void;
 }
 
 interface PollDraftOption {
@@ -99,6 +102,9 @@ export default function PlannerConversation({
   onExecutePollOption,
   onNotice,
   onError,
+  error = '',
+  onRetry,
+  onDismissError,
 }: PlannerConversationProps) {
   const transcript = useRef<HTMLDivElement>(null);
   const activities = plan.content.days.flatMap((day) => day.activities);
@@ -676,6 +682,21 @@ export default function PlannerConversation({
                 </div>
               );
             })}
+          </div>
+        )}
+        {error && (
+          <div className="planner-error" role="alert" style={{ margin: '8px 0' }}>
+            <span>⚠ {plannerDisplayText(error, plan.content)}</span>
+            {onRetry && !busy && (
+              <button type="button" className="secondary" onClick={onRetry}>
+                重试
+              </button>
+            )}
+            {onDismissError && (
+              <button type="button" className="secondary" onClick={onDismissError}>
+                关闭
+              </button>
+            )}
           </div>
         )}
         <form

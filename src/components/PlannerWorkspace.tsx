@@ -3659,6 +3659,9 @@ export default function PlannerWorkspace(props: PlannerWorkspaceProps) {
                 }}
                 onNotice={props.onNotice}
                 onError={props.onError}
+                error={error}
+                onRetry={lastTask ? () => void lastTask() : undefined}
+                onDismissError={() => setError('')}
               />
               <button className="planner-ai-launcher" type="button" aria-expanded={chatOpen}
                 aria-controls="planner-conversation-body" onClick={focusPlannerChat}>
