@@ -1945,11 +1945,43 @@ async function callMobileModel(
 }
 
 export function extractJsonObject<T>(raw: string): T {
-  const fenced = raw.match(/```(?:json)?\s*([\s\S]*?)```/i);
-  const candidate = (fenced ? fenced[1] : raw).trim();
-  const start = candidate.indexOf('{');
+  const trimmed = String(raw || '').trim();
+  // 1) 直接解析（大多数开启 json_object 模式的响应本身就是合法 JSON）
+  if (trimmed.startsWith('{') && trimmed.endsWith('}')) {
+    try {
+      return JSON.parse(trimmed) as T;
+    } catch {
+      // fall through to repair
+    }
+  }
+  const fenced = trimmed.match(/```(?:json)?\s*([\s\S]*?)```/i);
+  const candidate = (fenced ? fenced[1] : trimmed).trim();
+  const tryParseSlice = (text: string): T | null => {
+    try {
+      return JSON.parse(text) as T;
+    } catch {
+      try {
+        return JSON.parse(jsonrepair(text)) as T;
+      } catch {
+        return null;
+      }
+    }
+  };
+  // 2) 若正文前面夹杂了带花括号的说明文字，优先从标准 JSON 键名处定位对象起点
+  const anchorMatch = candidate.match(/\{\s*"(?:action|title|summary|patchDays|updatedDays|days|content|activity|answer|reply|recommendations|options)"\s*:/);
+  const start = anchorMatch && typeof anchorMatch.index === 'number'
+    ? anchorMatch.index
+    : candidate.indexOf('{');
   const end = candidate.lastIndexOf('}');
-  const slice = start >= 0 && end > start ? candidate.slice(start, end + 1) : candidate;
+  const slice = start >= 0 && end > start ? candidate.slice(start, end + 1) : (start >= 0 ? candidate.slice(start) : candidate);
+  const parsed = tryParseSlice(slice);
+  if (parsed && typeof parsed === 'object') return parsed;
+  // 3) 回退：从第一个 '{' 到末尾尝试修复（兼容尾部缺少 '}' 的轻微截断）
+  const firstBrace = candidate.indexOf('{');
+  if (firstBrace >= 0) {
+    const repaired = tryParseSlice(candidate.slice(firstBrace));
+    if (repaired && typeof repaired === 'object') return repaired;
+  }
   return JSON.parse(jsonrepair(slice)) as T;
 }
 
@@ -4080,8 +4112,12 @@ async function prefetchMobilePlanPhotos(content: PlannerContent, budgetMs = 4500
       activity?: Record<string, unknown>;
       patchDays?: unknown[];
       updatedDays?: unknown[];
+      revisedDays?: unknown[];
       days?: unknown[];
       content?: Record<string, unknown>;
+      plan?: Record<string, unknown>;
+      itinerary?: Record<string, unknown>;
+      schedule?: unknown[];
     };
 
     const parseDayIndexToken = (raw: unknown): number => {
@@ -4401,14 +4437,16 @@ async function prefetchMobilePlanPhotos(content: PlannerContent, budgetMs = 4500
         cities: parsed.cities ?? parsed.content?.cities,
       };
 
-      // 2) 按天局部增量修改（兼容 patchDays / updatedDays / content.patchDays）
+      // 2) 按天局部增量修改（兼容 patchDays / updatedDays / revisedDays / content.patchDays）
       const rawPatchDays = Array.isArray(parsed.patchDays) && parsed.patchDays.length
         ? parsed.patchDays
         : Array.isArray(parsed.updatedDays) && parsed.updatedDays.length
           ? parsed.updatedDays
-          : (parsed.content && Array.isArray(parsed.content.patchDays) && parsed.content.patchDays.length
-              ? (parsed.content.patchDays as unknown[])
-              : null);
+          : Array.isArray(parsed.revisedDays) && parsed.revisedDays.length
+            ? parsed.revisedDays
+            : (parsed.content && Array.isArray(parsed.content.patchDays) && parsed.content.patchDays.length
+                ? (parsed.content.patchDays as unknown[])
+                : null);
       if (rawPatchDays) {
         const applied = applyPatchDaysList(rawPatchDays, orig, meta);
         if (applied) {
@@ -4420,10 +4458,16 @@ async function prefetchMobilePlanPhotos(content: PlannerContent, budgetMs = 4500
         }
       }
 
-      // 3) 整份行程或局部 days 数组（content 或根级 days）
+      // 3) 整份行程或局部 days 数组（兼容 content / plan / itinerary / 根级 days / schedule）
       const fullRaw = (parsed.content && typeof parsed.content === 'object')
         ? parsed.content
-        : (Array.isArray(parsed.days) ? (parsed as unknown as Record<string, unknown>) : null);
+        : (parsed.plan && typeof parsed.plan === 'object')
+          ? parsed.plan
+          : (parsed.itinerary && typeof parsed.itinerary === 'object')
+            ? parsed.itinerary
+            : (Array.isArray(parsed.days)
+                ? (parsed as unknown as Record<string, unknown>)
+                : (Array.isArray(parsed.schedule) ? { ...parsed, days: parsed.schedule } as Record<string, unknown> : null));
       if (fullRaw) {
         const rawDaysInput = Array.isArray(fullRaw.days) ? fullRaw.days : [];
         // 若 AI 在 content.days 或根级 days 里只给了部分天数（例如只给了 Day 5、Day 6），按 patchDays 精准合入对应日期，绝不错位覆盖 Day 1~2！
@@ -4472,17 +4516,23 @@ async function prefetchMobilePlanPhotos(content: PlannerContent, budgetMs = 4500
       return null;
     };
 
-    const res = await callMobileModel(sys, userMsg, { maxTokens: 10000, jsonMode: true, signal });
-    try {
-      const parsed = extractJsonObject<ChatRevisionJson>(res.text);
+    const handleParsedChatJson = (rawText: string) => {
+      const parsed = extractJsonObject<ChatRevisionJson>(rawText);
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+        throw new Error('JSON 根结构不是对象');
+      }
 
       const actionLower = String(parsed.action || '').toLowerCase();
       const hasRevisionPayload = Boolean(
         parsed.activity
         || (Array.isArray(parsed.patchDays) && parsed.patchDays.length > 0)
         || (Array.isArray(parsed.updatedDays) && parsed.updatedDays.length > 0)
+        || (Array.isArray(parsed.revisedDays) && parsed.revisedDays.length > 0)
         || (parsed.content && typeof parsed.content === 'object')
-        || (Array.isArray(parsed.days) && parsed.days.length > 0),
+        || (parsed.plan && typeof parsed.plan === 'object')
+        || (parsed.itinerary && typeof parsed.itinerary === 'object')
+        || (Array.isArray(parsed.days) && parsed.days.length > 0)
+        || (Array.isArray(parsed.schedule) && parsed.schedule.length > 0),
       );
       const isRevision =
         actionLower === 'revision'
@@ -4491,13 +4541,43 @@ async function prefetchMobilePlanPhotos(content: PlannerContent, budgetMs = 4500
         || (forceEdit && hasRevisionPayload)
         || (!parsed.answer && !parsed.reply && hasRevisionPayload);
 
-      if (isRevision && origContent?.request) {
-        let built = tryBuildRevisionFromParsed(parsed, origContent);
+      const safeOrigContent = origContent
+        ? (origContent.request ? origContent : { ...origContent, request: freshPlannerRequest() })
+        : undefined;
+
+      return { parsed, isRevision, safeOrigContent };
+    };
+
+    const res = await callMobileModel(sys, userMsg, { maxTokens: 10000, jsonMode: true, signal });
+    let lastRawText = res.text;
+    let lastErrReason = '';
+    try {
+      let parsedWrap: ReturnType<typeof handleParsedChatJson>;
+      try {
+        parsedWrap = handleParsedChatJson(lastRawText);
+      } catch (parseErr) {
+        lastErrReason = parseErr instanceof Error ? parseErr.message : 'JSON 解析失败';
+        // 若首次回复 JSON 格式异常，自动静默纠偏重试一次（要求仅输出紧凑合法 JSON）
+        onProgress('AI 回复格式纠偏重试中…');
+        const formatRetryMsg = [
+          userMsg,
+          '',
+          '【格式纠偏】你上一次回复不是合法 JSON，解析失败。请严格只输出单个合法紧凑 JSON 对象（不要任何 Markdown 代码块或前后说明），若修改行程请用 patchDays 仅输出有改动的那 1~2 天。',
+        ].join('\n');
+        const retryFmtRes = await callMobileModel(sys, formatRetryMsg, { maxTokens: 10000, jsonMode: true, signal });
+        lastRawText = retryFmtRes.text;
+        parsedWrap = handleParsedChatJson(lastRawText);
+      }
+
+      const { parsed, isRevision, safeOrigContent } = parsedWrap;
+
+      if (isRevision && safeOrigContent) {
+        let built = tryBuildRevisionFromParsed(parsed, safeOrigContent);
 
         // 防空改守卫：若 AI 声称已修改（action="revision"），但每日行程 days 实际未发生任何变化（常见于模型只回了 summary 没给 patchDays），自动追加一次定向重试！
         if ((!built || !built.daysChanged) && !scopedActivity) {
           onProgress('正在同步补全每日行程详情…');
-          const placeholderDayNums = origContent.days
+          const placeholderDayNums = safeOrigContent.days
             .map((d, i) => (isPlaceholderDay(d) ? `第 ${i + 1} 天（${d.date}）` : ''))
             .filter(Boolean);
           const retryMsg = [
@@ -4510,7 +4590,7 @@ async function prefetchMobilePlanPhotos(content: PlannerContent, budgetMs = 4500
           try {
             const retryRes = await callMobileModel(sys, retryMsg, { maxTokens: 10000, jsonMode: true, signal });
             const retryParsed = extractJsonObject<ChatRevisionJson>(retryRes.text);
-            const retryBuilt = tryBuildRevisionFromParsed(retryParsed, origContent);
+            const retryBuilt = tryBuildRevisionFromParsed(retryParsed, safeOrigContent);
             if (retryBuilt && retryBuilt.daysChanged) {
               built = retryBuilt;
             }
@@ -4536,21 +4616,24 @@ async function prefetchMobilePlanPhotos(content: PlannerContent, budgetMs = 4500
       if (cleanAnswer && !looksLikeRawJson(cleanAnswer)) {
         return { action: 'answer', answer: cleanAnswer, baseVersion, scopeId } as unknown as T;
       }
-      if (looksLikeRawJson(res.text)) {
-        throw new Error('AI 返回的修改内容被截断或格式异常，未应用到行程，请重试（建议按单天或单张卡片微调）');
+      if (looksLikeRawJson(lastRawText)) {
+        throw new Error('AI 返回的修改内容被截断或格式异常（未匹配到有效日程字段），未应用到行程，请重试（建议按单天或单张卡片微调）');
       }
       return {
         action: 'answer',
-        answer: res.text.trim() || '已完成回复',
+        answer: lastRawText.trim() || '已完成回复',
         baseVersion,
         scopeId,
       } as unknown as T;
     } catch (err) {
       if (err instanceof Error && /未应用到行程/.test(err.message)) throw err;
-      if (looksLikeRawJson(res.text)) {
-        throw new Error('AI 返回的修改内容被截断或格式异常，未应用到行程，请重试（建议按单天或单张卡片微调）');
+      const reason = (err instanceof Error ? err.message : lastErrReason || '').slice(0, 80);
+      if (looksLikeRawJson(lastRawText)) {
+        throw new Error(
+          `AI 返回的修改内容被截断或格式异常${reason ? `（${reason}）` : ''}，未应用到行程，请重试（建议按单天或单张卡片微调）`,
+        );
       }
-      return { action: 'answer', answer: res.text.trim() || '已完成回复', baseVersion, scopeId } as unknown as T;
+      return { action: 'answer', answer: lastRawText.trim() || '已完成回复', baseVersion, scopeId } as unknown as T;
     }
   }
 
