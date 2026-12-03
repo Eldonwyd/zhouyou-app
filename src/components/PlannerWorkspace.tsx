@@ -2343,6 +2343,40 @@ export default function PlannerWorkspace(props: PlannerWorkspaceProps) {
       report(failure);
     }
   }
+  async function clearDayActivities(dayIndex: number) {
+    if (!activePlan || busy) return;
+    const targetDay = activePlan.content.days[dayIndex];
+    if (!targetDay || targetDay.activities.length === 0) return;
+    const unlockedCount = targetDay.activities.filter((activity) => !activity.locked).length;
+    if (unlockedCount === 0) {
+      props.onError('当天活动均已锁定，请先解锁后再清空');
+      return;
+    }
+    const content = structuredClone(activePlan.content);
+    const removedIds = new Set(
+      content.days[dayIndex].activities.filter((activity) => !activity.locked).map((activity) => activity.id),
+    );
+    content.days[dayIndex].activities = content.days[dayIndex].activities.filter((activity) => activity.locked);
+    for (const day of content.days) {
+      for (const activity of day.activities) {
+        if (activity.fromActivityId && removedIds.has(activity.fromActivityId)) activity.fromActivityId = null;
+        if (activity.toActivityId && removedIds.has(activity.toActivityId)) activity.toActivityId = null;
+      }
+    }
+    try {
+      validatePlannerContent(content);
+      if (await commit(content, `清空第 ${dayIndex + 1} 天行程`)) {
+        const keptLocked = content.days[dayIndex].activities.length;
+        props.onNotice(
+          keptLocked
+            ? `已清空第 ${dayIndex + 1} 天未锁定活动（保留 ${keptLocked} 项已锁定活动，可随时撤销）`
+            : `已清空第 ${dayIndex + 1} 天行程，当前为空白待规划（可随时撤销）`,
+        );
+      }
+    } catch (failure) {
+      report(failure);
+    }
+  }
   function startFor(destination: string) {
     setRequest({
       ...freshPlannerRequest(destination, discover.base),
@@ -4013,7 +4047,9 @@ export default function PlannerWorkspace(props: PlannerWorkspaceProps) {
                           }
                         >
                           <span className="planner-day-collapse-label">
-                            {dayCollapsed ? `展开 · ${day.activities.length}项` : '收起'}
+                            {dayCollapsed
+                              ? (day.activities.length ? `展开 · ${day.activities.length}项` : '展开 · 空白')
+                              : '收起'}
                           </span>
                           <svg className="planner-day-collapse-chevron" viewBox="0 0 16 16" fill="none" aria-hidden="true">
                             <path d="M4.2 6.2 8 10l3.8-3.8" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round" />
@@ -4025,7 +4061,11 @@ export default function PlannerWorkspace(props: PlannerWorkspaceProps) {
                       {day.activities.some((item) => item.bookingTiming?.deferred === 'no-time') && <p className="planner-banner">
                         预订时间和接驳已预留，以下活动暂未排入时间轴：{day.activities.filter((item) => item.bookingTiming?.deferred === 'no-time').map((item) => item.title).join('、')}。
                       </p>}
-                      {Object.entries(PLANNER_PERIODS).map(([period, label]) => (
+                      {day.activities.length === 0 ? (
+                        <p className="muted planner-empty-day-note">
+                          这一天目前空白，暂无行程安排。可点击下方添加活动，或在 AI 助手里让 AI 重新规划这一天。
+                        </p>
+                      ) : Object.entries(PLANNER_PERIODS).map(([period, label]) => (
                         <div className="planner-period" key={period}>
                           <h3>{label}</h3>
                           {plannerActivitiesByTime(day.activities.filter((activity) => activity.period === period))
@@ -4371,6 +4411,16 @@ export default function PlannerWorkspace(props: PlannerWorkspaceProps) {
                         >
                           ✦ 从小红书加景点到这天
                         </button>
+                        {day.activities.some((item) => !item.locked) && (
+                          <button
+                            type="button"
+                            className="text-button"
+                            disabled={busy}
+                            onClick={() => void clearDayActivities(dayIndex)}
+                          >
+                            清空当日
+                          </button>
+                        )}
                       </div>
                       {day.lodging && (
                         <section className="card planner-lodging">

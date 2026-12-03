@@ -372,7 +372,7 @@ export function createPlannerService({
       const cached = evidenceCache.get(key);
       if (cached && now().getTime() - cached.time < 1800000) return cached.results;
       try {
-        const results = (await web.search(key, { count: 4, needContent: true, signal, timeout: 45000 })).filter((item) => isPublicWebUrl(item.url));
+        const results = (await web.search(key, { count: 4, needContent: true, signal, timeout: 8000 })).filter((item) => isPublicWebUrl(item.url));
         evidenceCache.set(key, { time: now().getTime(), results });
         if (evidenceCache.size > 100) evidenceCache.delete(evidenceCache.keys().next().value);
         return results;
@@ -398,7 +398,7 @@ export function createPlannerService({
     }
     if (web.available) await mapLimited(unique.filter((item) => !item.content).slice(0, 2), 2, async (item) => {
       try {
-        const page = await web.fetch(item.url, { signal, timeout: 25000 });
+        const page = await web.fetch(item.url, { signal, timeout: 6000 });
         item.content = page.content;
       } catch {
         /* Search snippets remain attributable when a page cannot be read. */
@@ -1194,9 +1194,17 @@ export function createPlannerService({
       request.days =
         Math.round((Date.parse(request.endDate) - Date.parse(request.startDate)) / 86400000) + 1;
     else request.endDate = addPlannerDays(request.startDate, request.days - 1);
-    const evidence = await research(request, 'generate', signal, progress, {
-      userAsked: asksForExperience(`${request.destination} ${request.notes}`),
-    });
+    let evidence = [];
+    try {
+      const researchSignal = AbortSignal.any([signal, AbortSignal.timeout(10000)]);
+      evidence = await research(request, 'generate', researchSignal, progress, {
+        userAsked: asksForExperience(`${request.destination} ${request.notes}`),
+      });
+    } catch (error) {
+      if (signal.aborted) throw error;
+      // 联网资料超时或波动时不阻塞主生成，直接进入模型规划
+      evidence = [];
+    }
     const xhsRefSources = xhsReferencesToSources(request.references, sourcesOnly(evidence));
     const mergedSources = [...sourcesOnly(evidence), ...xhsRefSources];
     const xhsPrompt = formatXhsReferencesForPrompt(request.references, request.referenceMode ?? DEFAULT_XHS_REFERENCE_MODE, xhsRefSources);
@@ -1231,45 +1239,37 @@ export function createPlannerService({
         );
       }
     }
-    // 资料缺失或矛盾、且影响安排时，才针对这些问题补查小红书游客经验，再只修正相关部分。
-    const experienceUsed = evidence.some((item) => isXiaohongshuNote(item.url));
-    if (uncertain.length && !experienceUsed) {
-      progress('资料不足或有矛盾，正在查小红书游客经验');
-      const extra = toEvidence(await experienceEvidence(request, uncertain, signal, progress));
-      if (extra.length) {
-        progress('正在根据游客经验修正行程');
-        try {
-          const revisedRaw = await model([
-            ...messages,
-            { role: 'assistant', content: JSON.stringify(content) },
-            { role: 'user', content: `针对这些不确定问题：${JSON.stringify(uncertain)}
-补充的小红书游客经验（个人经验，非官方，仅作参考）：${JSON.stringify(extra)}
-只修正这些问题涉及的安排、费用说明或提醒，其余活动和费用保持不变；仍无法确定的写入warnings。返回完整json行程，uncertain为空数组。` },
-          ], signal);
-          clearModelLuggageNotes(revisedRaw);
-          const revised = normalizePlannerOutput(revisedRaw, request, [...mergedSources, ...sourcesOnly(extra)]);
-          if (!revised.unvisitedHighlights?.length && content.unvisitedHighlights?.length) {
-            const carried = normalizeUnvisitedHighlights(
-              content.unvisitedHighlights,
-              revised.cities?.[0]?.name || request.destination || '',
-              revised.days,
-            );
-            if (carried.length) revised.unvisitedHighlights = carried;
-          }
-          if (Array.isArray(revised.days) && revised.days.length) revised.days.at(-1).lodging = null;
-          validatePlannerContent(revised);
-          content = revised;
-          uncertain = takeUncertain(revisedRaw);
-        } catch (error) {
-          if (signal.aborted) throw error; // 修正失败时保留第一次的有效行程，问题写入提醒。
-        }
-      }
-    }
+    // 不再为 uncertain 触发耗时的整份二次全量重写，直接将待核实项写入 warnings，保持一次生成极速完成。
     if (uncertain.length) content.warnings = [...content.warnings, ...uncertain.map((item) => `待核实：${item}`)];
     if (!evidence.length) content.warnings = [...content.warnings, '本次未联网核对资料，票价、开放时间和交通请出行前自行确认'];
-    await checkLuggage(content, signal, progress);
-    // 配图由页面在行程返回后逐张加载。
-    progress('正在计算预算');
+    try {
+      await checkLuggage(content, AbortSignal.any([signal, AbortSignal.timeout(4000)]), progress);
+    } catch (error) {
+      if (signal.aborted) throw error;
+    }
+    // 限时并发预取景点实景图（4 秒上限），让行程一展示就能直接看到配图，未赶上的再由页面卡片后台补齐。
+    progress('正在计算预算并同步实景配图');
+    const sights = content.days.flatMap((day) => day.activities).filter((act) => act.kind === 'sight' && !act.photo);
+    if (sights.length) {
+      const photoSignal = AbortSignal.any([signal, AbortSignal.timeout(4000)]);
+      await Promise.race([
+        mapLimited(sights, 4, async (act) => {
+          try {
+            const placeName = plannerPhotoPlaceName(act.photoQuery || act.title);
+            const normCity = plannerPhotoCityName(act.city);
+            if (!placeName) return;
+            const key = `${normCity}:${placeName}:`;
+            const cached = await photoStore.get(key);
+            if (cached) { act.photo = cached; return; }
+            const fast = await fastPublicPhotoLookup(normCity, placeName, act.location || '', key, photoSignal, () => {}, () => {}, { allowCityFallback: false });
+            if (fast) act.photo = fast;
+          } catch {
+            // 单张超时或失败不影响主行程返回
+          }
+        }),
+        new Promise((resolve) => setTimeout(resolve, 4200)),
+      ]);
+    }
     content.warnings = [...new Set([...content.warnings, ...plannerConflicts(content)])];
     validatePlannerContent(content);
     return { content, budget: calculatePlannerBudget(content) };
@@ -1413,6 +1413,16 @@ export function createPlannerService({
             );
     const requested = body.overrideRequest;
     const localTransport = plannerLocalTransport((requested ?? plan.content.request).transport);
+    const currentBudget = calculatePlannerBudget(plan.content);
+    const budgetSummaryText = JSON.stringify({
+      totalYuan: Math.round(currentBudget.totalCents) / 100,
+      perPersonYuan: Math.round(currentBudget.totalCents / Math.max(1, plan.content.request.people)) / 100,
+      categoriesYuan: Object.fromEntries(
+        Object.entries(currentBudget.categories).map(([k, v]) => [k, Math.round(v) / 100]),
+      ),
+      people: plan.content.request.people,
+      rooms: plan.content.request.rooms ?? Math.ceil(plan.content.request.people / 2),
+    });
     const promptPlan = JSON.stringify({
       ...plan.content,
       request: { ...plan.content.request, transport: plannerLocalTransport(plan.content.request.transport) },
@@ -1450,7 +1460,7 @@ export function createPlannerService({
           ...past,
           {
             role: 'user',
-            content: `只回答与提出建议，禁止修改或声称已修改行程。用户询问“如果…怎么样”“可不可以换成…”或附带小红书笔记要求对比/排雷/加点/改造时，先比较优缺点、顺路度、时间和交通影响，指出原帖与当前日期/季节/锁定项的潜在冲突。每个具体调整计划必须同时返回可执行方案，允许提供A、B等多个不同选择，每个方案会显示实施计划按钮；用户回复选A或点击按钮才执行。每条instruction独立、明确，包含日期/活动，不混入其他候选或再次要求确认。普通事实问答不需要方案。锁定活动不能更改、移动或自动解锁。\n当地交通偏好：${localTransport}。\n行程：${promptPlan}\n当前范围：${scopeId || '全程'}${xhsPrompt}\n资料：${JSON.stringify(evidence)}\n问题：${message}\n链接只能原样复制“资料”或行程sources或用户附带小红书链接里真实存在的url，不得编造或改写；正文不夹带链接，需要时在回答末尾另起一段写“相关链接：标题 url；标题 url”。
+            content: `只回答与提出建议，禁止修改或声称已修改行程。用户询问“如果…怎么样”“可不可以换成…”或附带小红书笔记要求对比/排雷/加点/改造时，先比较优缺点、顺路度、时间和交通影响，指出原帖与当前日期/季节/锁定项的潜在冲突。每个具体调整计划必须同时返回可执行方案，允许提供A、B等多个不同选择，每个方案会显示实施计划按钮；用户回复选A或点击按钮才执行。每条instruction独立、明确，包含日期/活动，不混入其他候选或再次要求确认。普通事实问答不需要方案。锁定活动不能更改、移动或自动解锁。\n当前页面「费用概览」实时汇总：${budgetSummaryText}（系统按 unit 自动计费：person乘总人数、ticket乘各人群人数、room乘房间数、group/vehicle按整组/整车不乘人数；核对费用时务必以此为准）。\n当地交通偏好：${localTransport}。\n行程：${promptPlan}\n当前范围：${scopeId || '全程'}${xhsPrompt}\n资料：${JSON.stringify(evidence)}\n问题：${message}\n链接只能原样复制“资料”或行程sources或用户附带小红书链接里真实存在的url，不得编造或改写；正文不夹带链接，需要时在回答末尾另起一段写“相关链接：标题 url；标题 url”。
 返回json {"answer":"中文建议，需要时末尾附相关链接段","suggestions":[{"label":"A","title":"简短方案名称","instruction":"具体可执行的单一修改指令"}]}，无调整建议时suggestions为空数组。`,
           },
         ],
@@ -1512,10 +1522,10 @@ export function createPlannerService({
       ...past,
       {
         role: 'user',
-        content: `修改要求：${message}${xhsPrompt}\n${requested ? `用户明确填写的新条件，request必须逐字段遵守：${JSON.stringify({ ...requested, transport: localTransport })}` : ''}\n当地交通偏好：${localTransport}。本次修改明确指定其他方式时按修改指令。\n${luggagePlanningRule(luggageMode)}\n原行程：${promptPlan}\n新资料：${JSON.stringify(evidence)}\n${
+        content: `修改要求：${message}${xhsPrompt}\n${requested ? `用户明确填写的新条件，request必须逐字段遵守：${JSON.stringify({ ...requested, transport: localTransport })}` : ''}\n当地交通偏好：${localTransport}。本次修改明确指定其他方式时按修改指令。\n当前页面「费用概览」实时汇总：${budgetSummaryText}（注意：费用概览由系统根据每日活动与住宿的 costs 自动汇总，unit=person 会乘总人数、unit=ticket 会乘人数、unit=room 会乘房间数、unit=group/vehicle 为整组/整车总价不乘人数；调整或同步费用到费用概览时务必准确设置 unit 与 unitPriceCents，严禁把多人总价填进 unit=person 或 ticket）。\n${luggagePlanningRule(luggageMode)}\n原行程：${promptPlan}\n新资料：${JSON.stringify(evidence)}\n${
           scopeId
             ? `只返回活动补丁json {"summary":"改动摘要和影响","activities":[修改后的完整活动对象]}。必须包含ID=${scopeId}的活动；另可包含这些直接关联交通ID：${JSON.stringify([...allowedIds].filter((id) => id !== scopeId))}。不得返回其他ID，不得删除或移动日期。未修改的活动不要返回。完整活动结构${JSON.stringify(ACTIVITY_EXAMPLE)}；休息用kind=rest且costs=[]。`
-            : `可调整全程和开始/结束日期，更新全部日期及天气，不安排去程返程。locked=true卡片原样保留。返回json {"summary":"改动摘要和影响","content":完整修改后行程}；结构${CONTENT_CONTRACT}。外层summary写改动说明；content.summary按修改后的新行程重写为行程摘要，不写改动经过。未改活动photo原样保留。`
+            : `可调整全程和开始/结束日期，更新全部日期及天气，不安排去程返程。locked=true卡片原样保留。若用户要求删除/清空某天或后面几天的行程以留白重新规划，可将该天的 activities 设为 []（未锁定活动全部清空，如需清住宿则 lodging 设为 null），不必强填占位活动。返回json {"summary":"改动摘要和影响","content":完整修改后行程}；结构${CONTENT_CONTRACT}。外层summary写改动说明；content.summary按修改后的新行程重写为行程摘要，不写改动经过。未改活动photo原样保留。`
         }`,
       },
     ];

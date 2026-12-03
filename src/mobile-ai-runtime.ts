@@ -5,11 +5,13 @@ import { getPlannerApiOrigin } from './api-base';
 import { cloudApi, getCloudOrigin, getCloudToken, type FreeAiQuotaSnapshot } from './cloud-api';
 import {
   addPlannerDays,
+  calculatePlannerBudget,
   freshPlannerRequest,
   isSelfDriveTransport,
   plannerDayCount,
   plannerFillEstimates,
   plannerLocalTransport,
+  plannerParty,
   updatePlannerDates,
   validatePlannerContent,
 } from './planner-domain';
@@ -2326,18 +2328,26 @@ function normalizeMobileCosts(
     while (usedCostIds.has(id)) id = `${prefix}-${i + 1}-${usedCostIds.size + 1}`;
     usedCostIds.add(id);
     const cat = normalizeCostCategory(item.category ?? item.type, defaultCategory);
-    const unit = normalizeCostUnit(item.unit, cat);
-    const rawPriceCents = item.unitPriceCents ?? item.priceCents ?? item.amountCents;
+    const hasExplicitTotalPrice =
+      item.totalCents != null || item.totalYuan != null || item.totalCostYuan != null || item.lineTotalYuan != null;
+    const unit = item.unit != null && String(item.unit).trim()
+      ? normalizeCostUnit(item.unit, cat)
+      : (hasExplicitTotalPrice ? 'group' : normalizeCostUnit(item.unit, cat));
+    const rawPriceCents = item.unitPriceCents ?? item.priceCents ?? item.amountCents ?? item.totalCents;
     let unitPriceCents: number | null =
       typeof rawPriceCents === 'number' && Number.isFinite(rawPriceCents) && rawPriceCents >= 0
         ? Math.round(rawPriceCents)
         : null;
     if (unitPriceCents === null) {
       unitPriceCents =
-        parseFlexibleYuanToCents(item.unitAmountYuan)
+        parseFlexibleYuanToCents(item.unitPriceYuan)
+        ?? parseFlexibleYuanToCents(item.unitAmountYuan)
         ?? parseFlexibleYuanToCents(item.amountYuan)
         ?? parseFlexibleYuanToCents(item.priceYuan)
         ?? parseFlexibleYuanToCents(item.costYuan)
+        ?? parseFlexibleYuanToCents(item.totalYuan)
+        ?? parseFlexibleYuanToCents(item.totalCostYuan)
+        ?? parseFlexibleYuanToCents(item.lineTotalYuan)
         ?? parseFlexibleYuanToCents(item.yuan)
         ?? parseFlexibleYuanToCents(item.unitPrice)
         ?? parseFlexibleYuanToCents(item.price)
@@ -2385,7 +2395,7 @@ function normalizeMobileCosts(
       id,
       label: fallbackLabel || '预估费用',
       category: defaultCategory,
-      unit: defaultCategory === 'tickets' ? 'ticket' : defaultCategory === 'lodging' ? 'room' : 'person',
+      unit: defaultCategory === 'tickets' ? 'ticket' : defaultCategory === 'lodging' ? 'room' : defaultCategory === 'food' ? 'person' : 'group',
       unitPriceCents: Math.round(fallbackCents),
       studentPriceCents: null,
       seniorPriceCents: null,
@@ -2444,10 +2454,11 @@ function normalizeMobileRequest(rawReq: unknown): PlannerRequest {
 function normalizeMobilePlanContent(
   raw: Record<string, unknown>,
   rawRequest: unknown,
-  options: { patchMode?: boolean } = {},
+  options: { patchMode?: boolean; allowEmptyDays?: boolean } = {},
 ): PlannerContent {
   const req = normalizeMobileRequest(rawRequest);
   const patchMode = Boolean(options.patchMode);
+  const allowEmptyDays = Boolean(options.allowEmptyDays);
   const rawDays = Array.isArray(raw.days) ? raw.days : [];
   const expectedDays = patchMode
     ? Math.max(1, rawDays.length)
@@ -2578,7 +2589,11 @@ function normalizeMobilePlanContent(
       });
     }
 
-    if (!activities.length) {
+    const explicitEmptyActivities =
+      Boolean(srcDay.clear)
+      || (Array.isArray(srcDay.activities) && srcDay.activities.length === 0);
+
+    if (!activities.length && !(allowEmptyDays && explicitEmptyActivities)) {
       const id = `d${d + 1}-a1`;
       usedActIds.add(id);
       extraWarnings.push(`第 ${d + 1} 天未解析到具体活动，已暂填待补充项，请确认 AI 回复是否完整。`);
@@ -3989,54 +4004,85 @@ async function prefetchMobilePlanPhotos(content: PlannerContent, budgetMs = 4500
       return false;
     };
 
-    const sumCostsYuan = (costs: PlannerCost[] | undefined): number => {
-      if (!Array.isArray(costs) || costs.length === 0) return 0;
-      const cents = costs.reduce(
-        (sum, c) => sum + (Number(c.unitPriceCents) || 0) * (Number(c.quantity) || 1) * (Number(c.occurrences) || 1),
-        0,
-      );
-      return Math.round(cents / 100);
-    };
+    const centsToYuan = (cents: number | null | undefined): number | null =>
+      typeof cents === 'number' && Number.isFinite(cents) ? Math.round(cents) / 100 : null;
 
-    // 精简发给 AI 的当前行程上下文：费用压缩为整数 costYuan / nightlyCostYuan，去除 photoQuery/searchKeyword 等冗余字段，
-    // 将 6 天行程输入 token 减少约 50%，显著提升思考速度并降低截断/超时风险
-    const compactPlanForChat = (c: PlannerContent) => ({
-      title: c.title,
-      summary: String(c.summary || '').slice(0, 140),
-      cities: c.cities.map((x) => x.name),
-      days: c.days.map((d, idx) => ({
-        dayIndex: idx + 1,
-        date: d.date,
-        title: d.title,
-        ...(d.weather ? { weather: d.weather } : {}),
-        activities: d.activities.map((a) => {
-          const costYuan = sumCostsYuan(a.costs);
-          return {
-            id: a.id,
-            kind: a.kind,
-            period: a.period,
-            startTime: a.startTime,
-            endTime: a.endTime,
-            title: a.title,
-            city: a.city,
-            ...(a.location && a.location !== a.title ? { location: a.location } : {}),
-            ...(a.description ? { description: a.description.slice(0, 60) } : {}),
-            ...(a.transportMode ? { transportMode: a.transportMode } : {}),
-            ...(a.meal ? { meal: a.meal } : {}),
-            ...(a.locked ? { locked: true } : {}),
-            ...(costYuan > 0 ? { costYuan } : {}),
-          };
-        }),
-        lodging: d.lodging
-          ? {
-              city: d.lodging.city,
-              area: d.lodging.area,
-              ...(d.lodging.reason ? { reason: d.lodging.reason.slice(0, 40) } : {}),
-              ...(sumCostsYuan(d.lodging.costs) > 0 ? { nightlyCostYuan: sumCostsYuan(d.lodging.costs) } : {}),
-            }
-          : null,
-      })),
-    });
+    // 精简发给 AI 的当前行程上下文：同时带上同行人数、页面「费用概览」真实汇总和每项费用的计费 unit 与实际小计，
+    // 彻底避免 AI 误把单人价当总价（或反之）导致回答金额与页面「费用概览」不同步。
+    const compactPlanForChat = (c: PlannerContent) => {
+      const budget = calculatePlannerBudget(c);
+      const itemTotalById = new Map(budget.items.map((item) => [item.id, item.totalCents]));
+      const party = plannerParty(c.request);
+      const rooms = c.request.rooms ?? Math.ceil(c.request.people / 2);
+      const compactCosts = (costs: PlannerCost[] | undefined) =>
+        (Array.isArray(costs) ? costs : []).map((item) => ({
+          id: item.id,
+          label: item.label,
+          category: item.category,
+          unit: item.unit,
+          unitPriceYuan: centsToYuan(item.unitPriceCents),
+          ...(item.quantity !== 1 ? { quantity: item.quantity } : {}),
+          ...(item.occurrences !== 1 ? { occurrences: item.occurrences } : {}),
+          lineTotalYuan: centsToYuan(itemTotalById.get(item.id) ?? null),
+        }));
+      return {
+        title: c.title,
+        summary: String(c.summary || '').slice(0, 140),
+        cities: c.cities.map((x) => x.name),
+        party: {
+          people: c.request.people,
+          adults: party.adults,
+          ...(party.students ? { students: party.students } : {}),
+          ...(party.seniors ? { seniors: party.seniors } : {}),
+          ...(party.children ? { children: party.children } : {}),
+          rooms,
+          ...(c.request.budgetCents !== null ? { targetBudgetYuan: centsToYuan(c.request.budgetCents) } : {}),
+        },
+        budgetOverview: {
+          totalYuan: centsToYuan(budget.totalCents),
+          perPersonYuan: centsToYuan(Math.round(budget.totalCents / Math.max(1, c.request.people))),
+          categories: {
+            transport: centsToYuan(budget.categories.transport),
+            lodging: centsToYuan(budget.categories.lodging),
+            tickets: centsToYuan(budget.categories.tickets),
+            food: centsToYuan(budget.categories.food),
+            other: centsToYuan(budget.categories.other),
+          },
+        },
+        days: c.days.map((d, idx) => ({
+          dayIndex: idx + 1,
+          date: d.date,
+          title: d.title,
+          ...(d.weather ? { weather: d.weather } : {}),
+          activities: d.activities.map((a) => {
+            const costs = compactCosts(a.costs);
+            return {
+              id: a.id,
+              kind: a.kind,
+              period: a.period,
+              startTime: a.startTime,
+              endTime: a.endTime,
+              title: a.title,
+              city: a.city,
+              ...(a.location && a.location !== a.title ? { location: a.location } : {}),
+              ...(a.description ? { description: a.description.slice(0, 60) } : {}),
+              ...(a.transportMode ? { transportMode: a.transportMode } : {}),
+              ...(a.meal ? { meal: a.meal } : {}),
+              ...(a.locked ? { locked: true } : {}),
+              ...(costs.length ? { costs } : {}),
+            };
+          }),
+          lodging: d.lodging
+            ? {
+                city: d.lodging.city,
+                area: d.lodging.area,
+                ...(d.lodging.reason ? { reason: d.lodging.reason.slice(0, 40) } : {}),
+                ...(d.lodging.costs.length ? { costs: compactCosts(d.lodging.costs) } : {}),
+              }
+            : null,
+        })),
+      };
+    };
 
     const preserveExistingPhotos = (next: PlannerContent, prev: PlannerContent): PlannerContent => {
       type ActivityPhoto = NonNullable<PlannerActivity['photo']>;
@@ -4076,17 +4122,17 @@ async function prefetchMobilePlanPhotos(content: PlannerContent, budgetMs = 4500
           '你是周游地图 AI 旅行助手。请严格返回单个合法 JSON 对象，不要输出 Markdown 代码块或任何多余文字；回答正文使用简洁中文，不要使用 ** 星号。',
           `当前局部修改目标：第 ${scopedDayIdx + 1} 天（${origContent.days[scopedDayIdx].date}）的活动 id="${scopedActivity.id}"（${scopedActivity.title}）。`,
           forceEdit
-            ? '用户已明确要求直接修改该活动，请必须返回：{"action":"revision","summary":"一句话改动说明","activity":{"id":"保持原id","kind":"sight|food|transport|rest","period":"morning|noon|afternoon|evening","startTime":"HH:MM","endTime":"HH:MM","title":"活动名","city":"城市","location":"具体地点","photoQuery":"规范景点名（非景点可省略）","description":"简明特色描述","transportMode":"","meal":null,"costs":[{"id":"c1","label":"费用项","category":"tickets|food|transport|lodging|other","unit":"person|ticket|room|group|trip","unitPriceCents":0,"quantity":1,"occurrences":1}]}}'
+            ? '用户已明确要求直接修改该活动，请必须返回：{"action":"revision","summary":"一句话改动说明","activity":{"id":"保持原id","kind":"sight|food|transport|rest","period":"morning|noon|afternoon|evening","startTime":"HH:MM","endTime":"HH:MM","title":"活动名","city":"城市","location":"具体地点","photoQuery":"规范景点名（非景点可省略）","description":"简明特色描述","transportMode":"","meal":null,"costs":[{"id":"c1","label":"费用项","category":"tickets|food|transport|lodging|other","unit":"person|ticket|room|vehicle|group","unitPriceCents":0,"quantity":1,"occurrences":1}]}}'
             : '- 若是咨询问答，返回：{"action":"answer","answer":"清晰中文回答"}\n- 若用户明确要求修改该活动，返回：{"action":"revision","summary":"一句话改动说明","activity":{修改后的该活动对象，id必须保持原值}}',
-          '注意：只需返回该单个 activity 对象，不要输出其他天或其他活动；所有金额为人民币整数分；省略值为 null 的无关字段以保持紧凑。',
+          '注意：只需返回该单个 activity 对象，不要输出其他天或其他活动；所有金额为人民币整数分；费用计费规则：unit="person"会自动乘总人数，unit="ticket"会自动乘各人群人数，unit="room"会自动乘房间数，unit="group"或"vehicle"为整组/整车总价（不乘人数）；切勿把多人总价填进 unit="person" 或 "ticket"；省略值为 null 的无关字段以保持紧凑。',
         ].join('\n')
       : [
           '你是周游地图 AI 旅行助手。请严格返回单个合法 JSON 对象，不要输出 Markdown 代码块或任何多余文字；回答正文使用简洁中文分段，不要使用 ** 星号。',
           forceEdit
-            ? '用户已明确要求直接修改行程，请返回：{"action":"revision","summary":"一句话改动说明","planTitle":"若行程名称需同步更新则填，否则省略","planSummary":"同步更新后的行程总览摘要（2~3句概括全程路线与看点，不写修改过程）","cities":["同步更新后的途经城市名列表（若城市有增减）"],"patchDays":[必须包含本次所有修改或补全的天对象]}'
-            : '- 若是咨询问答或方案建议，返回：{"action":"answer","answer":"你的清晰中文回答"}\n- 当用户要求修改、补全、更新每日行程、替换或重排日程时，返回：{"action":"revision","summary":"一句话改动说明","planTitle":"可选，若标题变化则更新","planSummary":"同步更新后的行程总览摘要（2~3句概括全程，不写修改过程）","cities":["可选，若途经城市变化则更新"],"patchDays":[必须包含本次所有修改或补全的天对象]}',
-          'patchDays 对应页面中的「每日行程」模块（DAY 1 ~ DAY N），每天格式：{"dayIndex":5,"date":"YYYY-MM-DD","title":"当天主题（具体地名与亮点，禁止写“第5天·某城”占位）","weather":"天气或季节说明","activities":[{"id":"d5-a1","kind":"sight|food|transport|rest","period":"morning|noon|afternoon|evening","startTime":"09:00","endTime":"11:30","title":"活动名","city":"城市","location":"具体地点","photoQuery":"规范景点名","description":"简明特色","transportMode":"","meal":null,"costs":[{"id":"c5-1","label":"门票","category":"tickets","unit":"ticket","unitPriceCents":6000,"quantity":1,"occurrences":1}]}],"lodging":{"city":"城市","area":"住宿片区","searchKeyword":"酒店搜索词","reason":"选址理由","costs":[{"id":"l5","label":"住宿","category":"lodging","unit":"room","unitPriceCents":35000,"quantity":1,"occurrences":1}]}}',
-          '关键规则：1）只要修改或补全了某一天，就必须在 patchDays 中给出该天完整的 dayIndex、date、title、activities（至少 2 项真实活动，含餐饮/景点/交通及预估费用 costs）与 lodging，绝不能只改 summary 或口头说“已补全”却省略 patchDays；2）同时输出同步后的 planSummary（以及变动时的 planTitle、cities），确保总览卡片、每日行程、路线城市和费用预算全部同步更新；3）未改的天不要重复输出，系统会自动保留原样与照片；4）已锁定（locked:true）的活动不得修改或删除；5）最后一天 lodging 必须为 null；6）金额为人民币整数分；7）省略无关的 null 字段保持输出紧凑完整。',
+            ? '用户已明确要求直接修改行程，请返回：{"action":"revision","summary":"一句话改动说明","planTitle":"若行程名称需同步更新则填，否则省略","planSummary":"同步更新后的行程总览摘要（2~3句概括全程路线与看点，不写修改过程）","cities":["同步更新后的途经城市名列表（若城市有增减）"],"patchDays":[必须包含本次所有修改、补全或清空的天对象]}'
+            : '- 若是咨询问答或方案建议，返回：{"action":"answer","answer":"你的清晰中文回答"}\n- 当用户要求修改、补全、清空/删除某几天行程、更新每日行程、调整/同步费用到费用概览、替换或重排日程时，返回：{"action":"revision","summary":"一句话改动说明","planTitle":"可选，若标题变化则更新","planSummary":"同步更新后的行程总览摘要（2~3句概括全程，不写修改过程）","cities":["可选，若途经城市变化则更新"],"patchDays":[必须包含本次所有修改、补全或清空的天对象]}',
+          'patchDays 对应页面中的「每日行程」模块（DAY 1 ~ DAY N），每天格式：{"dayIndex":5,"date":"YYYY-MM-DD","title":"当天主题（若清空留白可写“待规划”）","weather":"天气或季节说明","activities":[{"id":"d5-a1","kind":"sight|food|transport|rest","period":"morning|noon|afternoon|evening","startTime":"09:00","endTime":"11:30","title":"活动名","city":"城市","location":"具体地点","photoQuery":"规范景点名","description":"简明特色","transportMode":"","meal":null,"costs":[{"id":"c5-1","label":"门票","category":"tickets","unit":"ticket","unitPriceCents":6000,"quantity":1,"occurrences":1}]}],"lodging":{"city":"城市","area":"住宿片区","searchKeyword":"酒店搜索词","reason":"选址理由","costs":[{"id":"l5","label":"住宿","category":"lodging","unit":"room","unitPriceCents":35000,"quantity":1,"occurrences":1}]}}',
+          '关键规则：1）修改或补全某一天时，必须在 patchDays 中给出该天完整的 dayIndex、date、title、activities（一般至少 2 项真实活动，含餐饮/景点/交通及预估费用 costs）与 lodging；2）若用户明确要求删除/清空某一天或后面几天的行程以留白重新规划，请在 patchDays 中输出这些天，将 activities 设为 []（如需同时清空住宿则将 lodging 设为 null），绝不要拒绝清空或硬塞占位活动；3）费用概览由系统根据每日活动与住宿的 costs 自动实时汇总：unit="person" 会自动乘以 party.people（unitPriceCents 必须填人均单价），unit="ticket" 会自动乘以人数（填单张成人票价），unit="room" 会自动乘以 rooms（填每间每晚单价），unit="group" 或 "vehicle" 才是多人合计/整单/整车总价（不乘人数）。当用户核对预算或要求“同步到费用概览”时，必须核对 budgetOverview 与每项 lineTotalYuan，通过 patchDays 准确修改对应活动/住宿的 costs（多人合餐/总价用 unit:"group" 或换算成人均单价配 unit:"person"），严禁把多人总价填进 unit:"person"/"ticket" 导致金额翻倍；4）同时输出同步后的 planSummary（以及变动时的 planTitle、cities）；5）未改的天不要重复输出，系统会自动保留原样与照片；6）已锁定（locked:true）的活动不得修改或删除；7）最后一天 lodging 必须为 null；8）金额为人民币整数分；9）省略无关的 null 字段保持输出紧凑完整。',
         ].join('\n');
 
     const recentHistory = Array.isArray(plan?.messages)
@@ -4359,24 +4405,30 @@ async function prefetchMobilePlanPhotos(content: PlannerContent, budgetMs = 4500
           days: rawPatchDays,
         },
         orig.request,
-        { patchMode: true },
+        { patchMode: true, allowEmptyDays: true },
       );
       const nextDays = [...orig.days];
       let appliedDays = 0;
       rawPatchDays.forEach((rawDay, idx) => {
         const normDay = normalizedPatch.days[idx];
-        if (!normDay || !normDay.activities.length || isPlaceholderDay(normDay)) return;
         const rawObj = (rawDay && typeof rawDay === 'object' ? rawDay : {}) as Record<string, unknown>;
+        const explicitEmpty =
+          Boolean(rawObj.clear)
+          || (Array.isArray(rawObj.activities) && rawObj.activities.length === 0);
+        if (!normDay) return;
+        if (!explicitEmpty && (!normDay.activities.length || isPlaceholderDay(normDay))) return;
         const matchIdx = matchPatchDayIndex(rawObj, idx, rawPatchDays.length, nextDays);
         if (matchIdx < 0) return;
         const prevDay = nextDays[matchIdx];
         const isLast = matchIdx === nextDays.length - 1;
         const hasExplicitLodging = Object.prototype.hasOwnProperty.call(rawObj, 'lodging') || Object.prototype.hasOwnProperty.call(rawObj, 'stayArea');
         const lockedPrev = prevDay.activities.filter((a) => a.locked);
-        const mergedActs = normDay.activities.map((a) => {
-          const lockedMatch = lockedPrev.find((lp) => lp.id === a.id);
-          return lockedMatch ? lockedMatch : a;
-        });
+        const mergedActs = explicitEmpty
+          ? [...lockedPrev]
+          : normDay.activities.map((a) => {
+              const lockedMatch = lockedPrev.find((lp) => lp.id === a.id);
+              return lockedMatch ? lockedMatch : a;
+            });
         for (const lp of lockedPrev) {
           if (!mergedActs.some((a) => a.id === lp.id)) mergedActs.push(lp);
         }
@@ -4385,7 +4437,9 @@ async function prefetchMobilePlanPhotos(content: PlannerContent, budgetMs = 4500
           ...normDay,
           date: prevDay.date,
           activities: mergedActs,
-          lodging: isLast ? null : (hasExplicitLodging ? normDay.lodging : prevDay.lodging),
+          lodging: isLast
+            ? null
+            : (hasExplicitLodging ? normDay.lodging : (rawObj.clear ? null : prevDay.lodging)),
         };
         appliedDays += 1;
       });
@@ -4499,9 +4553,14 @@ async function prefetchMobilePlanPhotos(content: PlannerContent, budgetMs = 4500
           }
         }
         if (rawDaysInput.length > 0) {
-          const normalized = normalizeMobilePlanContent(fullRaw, orig.request);
+          const normalized = normalizeMobilePlanContent(fullRaw, orig.request, { allowEmptyDays: true });
           const mergedDays = normalized.days.map((day, idx) => {
             const srcRaw = rawDaysInput[idx] as Record<string, unknown> | undefined;
+            const explicitEmpty = Boolean(srcRaw?.clear) || (Array.isArray(srcRaw?.activities) && srcRaw.activities.length === 0);
+            if (explicitEmpty) {
+              const lockedPrev = orig.days[idx]?.activities.filter((a) => a.locked) ?? [];
+              return { ...day, activities: lockedPrev };
+            }
             const srcActs = srcRaw && (
               Array.isArray(srcRaw.activities) ? srcRaw.activities
                 : Array.isArray(srcRaw.items) ? srcRaw.items
@@ -4598,7 +4657,7 @@ async function prefetchMobilePlanPhotos(content: PlannerContent, budgetMs = 4500
             '',
             `【系统纠偏】你刚才返回的改动说明是“${String(parsed.summary || '').slice(0, 120)}”，但没有在 patchDays 中输出具体变更后的每日行程 activities，导致页面「每日行程」模块未更新！`,
             placeholderDayNums.length ? `当前仍为空占位的天数：${placeholderDayNums.join('、')}。` : '',
-            '请立刻返回包含完整 patchDays（每一天必须有 dayIndex、date、title、至少2个真实 activities 及费用 costs、lodging）和同步 planSummary 的合法 JSON！',
+            '请立刻返回包含完整 patchDays（修改或补全时给出 dayIndex、date、title、真实 activities 及准确 unit 的 costs、lodging；若是清空某天留白则给出 dayIndex、date、title 与 activities: []）和同步 planSummary 的合法 JSON！',
           ].filter(Boolean).join('\n');
           try {
             const retryRes = await callMobileModel(sys, retryMsg, { maxTokens: 10000, jsonMode: true, signal });

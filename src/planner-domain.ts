@@ -356,8 +356,7 @@ export function validatePlannerContent(value: unknown): asserts value is Planner
       day.date !== addPlannerDays(content.request.startDate, index) ||
       !validText(day.title) ||
       !validText(day.weather) ||
-      !Array.isArray(day.activities) ||
-      !day.activities.length
+      !Array.isArray(day.activities)
     )
       throw new Error('每日安排日期或内容无效');
     for (const activity of day.activities) {
