@@ -37,6 +37,112 @@ interface ExportPreview {
   blob: Blob;
 }
 
+interface BatchScanItem {
+  id: string;
+  fileName: string;
+  previewUrl: string;
+  file?: File;
+  status: 'pending' | 'scanning' | 'ready' | 'error';
+  stageText?: string;
+  error?: string;
+  selected: boolean;
+  draft?: Omit<TravelTicket, 'id' | 'createdAt'>;
+  badges?: string[];
+  providerLabel?: string;
+}
+
+const MAX_BATCH_UPLOAD_COUNT = 20;
+
+async function compressTicketImage(file: File): Promise<string> {
+  const bitmap = await createImageBitmap(file);
+  try {
+    const scale = Math.min(1, 1800 / Math.max(bitmap.width, bitmap.height));
+    const canvas = document.createElement('canvas');
+    canvas.width = Math.max(1, Math.round(bitmap.width * scale));
+    canvas.height = Math.max(1, Math.round(bitmap.height * scale));
+    canvas.getContext('2d')?.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+    const blob = await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, 'image/jpeg', 0.92));
+    if (!blob) throw new Error('票据图片处理失败');
+    return await new Promise<string>((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => resolve(String(reader.result || ''));
+      reader.onerror = () => reject(reader.error ?? new Error('读取图片失败'));
+      reader.readAsDataURL(blob);
+    });
+  } finally {
+    bitmap.close();
+  }
+}
+
+function bookingToTicketDraft(
+  booking: BookingRecord,
+  base: Omit<TravelTicket, 'id' | 'createdAt'>,
+): { draft: Omit<TravelTicket, 'id' | 'createdAt'>; badges: string[] } {
+  const nextKind: TicketKind = booking.kind === 'flight'
+    ? 'flight'
+    : booking.kind === 'hotel'
+      ? 'hotel'
+      : booking.kind === 'ticket'
+        ? 'ticket'
+        : 'train';
+  const nextFrom = booking.kind === 'hotel'
+    ? (booking.city || booking.fromLocation || '')
+    : (booking.fromLocation || booking.city || '');
+  const nextTo = booking.kind === 'hotel'
+    ? (booking.hotelName || booking.title || booking.toLocation || '')
+    : (booking.toLocation || (booking.kind === 'ticket' ? booking.title : '') || '');
+  const parsedPrice = booking.amountYuan != null && Number.isFinite(booking.amountYuan) && booking.amountYuan >= 0
+    ? booking.amountYuan
+    : base.price;
+
+  const draft: Omit<TravelTicket, 'id' | 'createdAt'> = {
+    ...base,
+    kind: nextKind,
+    fromPlace: nextFrom || base.fromPlace,
+    toPlace: nextTo || base.toPlace,
+    date: booking.date || base.date,
+    endDate: booking.endDate || base.endDate || '',
+    time: booking.startTime || (nextKind === 'hotel' ? '' : base.time),
+    arriveTime: booking.endTime || base.arriveTime,
+    code: booking.code || base.code,
+    seatOrGate: booking.seatOrRoom || base.seatOrGate,
+    price: parsedPrice,
+    note: booking.note || base.note,
+  };
+
+  const badges: string[] = [];
+  if (nextKind === 'hotel') {
+    if (nextTo) badges.push(nextTo);
+    if (nextFrom) badges.push(nextFrom);
+    if (booking.date) badges.push(booking.endDate ? `${booking.date} → ${booking.endDate}` : `${booking.date} 入住`);
+    if (booking.amountYuan != null && Number.isFinite(booking.amountYuan)) badges.push(`¥${booking.amountYuan}`);
+    if (booking.seatOrRoom) badges.push(booking.seatOrRoom);
+  } else {
+    if (booking.code) badges.push(booking.code);
+    if (nextFrom || nextTo) badges.push([nextFrom, nextTo].filter(Boolean).join(' → '));
+    if (booking.date) badges.push(booking.startTime ? `${booking.date} ${booking.startTime}` : booking.date);
+    else if (booking.startTime) badges.push(booking.startTime);
+    if (booking.amountYuan != null && Number.isFinite(booking.amountYuan)) badges.push(`¥${booking.amountYuan}`);
+    if (booking.seatOrRoom) badges.push(booking.seatOrRoom);
+  }
+
+  return { draft, badges };
+}
+
+function formatBatchItemTitle(item: BatchScanItem): string {
+  const d = item.draft;
+  if (!d) return item.fileName || '票据图片';
+  if (d.kind === 'hotel') {
+    return d.toPlace || d.fromPlace || item.fileName || '酒店订单';
+  }
+  if (d.kind === 'ticket') {
+    return d.toPlace || d.fromPlace || item.fileName || '景点门票';
+  }
+  const route = [d.fromPlace, d.toPlace].filter(Boolean).join(' → ');
+  if (route && d.code) return `${route} · ${d.code}`;
+  return route || d.code || item.fileName || '出行票据';
+}
+
 /** 定制矢量图标（替代系统彩色 emoji，确保跨平台风格统一精致） */
 function TicketSvgIcon({ name, size = 16 }: { name: 'ticket' | 'route' | 'download' | 'plus' | 'train' | 'flight' | 'hotel' | 'toll' | 'bus' | 'ferry' | 'stub' | 'collage' | 'scan' | 'camera' | 'swap' | 'check' | 'alert'; size?: number }) {
   const common = { width: size, height: size, viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor', strokeWidth: 1.85, strokeLinecap: 'round' as const, strokeLinejoin: 'round' as const, 'aria-hidden': true };
@@ -799,8 +905,12 @@ export default function TicketWalletView({ trips, initialTripId = null, lockedTr
   const [scanBadges, setScanBadges] = useState<string[]>([]);
   const [scanError, setScanError] = useState('');
   const [scanStatus, setScanStatus] = useState('');
+  const [batchItems, setBatchItems] = useState<BatchScanItem[]>([]);
+  const [batchRunning, setBatchRunning] = useState(false);
+  const batchCancelRef = useRef(false);
   const shotInputRef = useRef<HTMLInputElement | null>(null);
   const cameraInputRef = useRef<HTMLInputElement | null>(null);
+  const batchQuickInputRef = useRef<HTMLInputElement | null>(null);
   const [exporting, setExporting] = useState(false);
   const [preview, setPreview] = useState<ExportPreview | null>(null);
 
@@ -866,7 +976,7 @@ export default function TicketWalletView({ trips, initialTripId = null, lockedTr
     return selectedGroup === 'all' ? '我的出行票夹' : (found?.label || '出行票夹');
   }, [groupOptions, selectedGroup]);
 
-  function openNewEditor(defaultKind: TicketKind = 'train') {
+  function openNewEditor(defaultKind: TicketKind = 'train', preserveBatch = false) {
     const linkedTripId = selectedGroup.startsWith('trip:') ? selectedGroup.slice(5) : null;
     const base = emptyDraft(trips, linkedTripId);
     if (selectedGroup.startsWith('label:')) {
@@ -883,10 +993,19 @@ export default function TicketWalletView({ trips, initialTripId = null, lockedTr
     setScanBadges([]);
     setScanError('');
     setScanStatus('');
+    if (!preserveBatch) {
+      batchCancelRef.current = true;
+      setBatchItems([]);
+      setBatchRunning(false);
+    }
     setEditorOpen(true);
+    return base;
   }
 
   function openEditEditor(ticket: TravelTicket) {
+    batchCancelRef.current = true;
+    setBatchItems([]);
+    setBatchRunning(false);
     setEditingId(ticket.id);
     setDraft({
       kind: ticket.kind,
@@ -985,106 +1104,325 @@ export default function TicketWalletView({ trips, initialTripId = null, lockedTr
     }
   }
 
-  async function parseTicketScreenshot(file: File | null) {
-    if (!file || parsingShot) return;
-    if (!file.type.startsWith('image/')) {
+  async function recognizeSingleFile(
+    file: File,
+    baseDraft: Omit<TravelTicket, 'id' | 'createdAt'>,
+    onStage?: (stage: string) => void,
+    onPreview?: (dataUrl: string) => void,
+  ): Promise<{ previewUrl: string; providerLabel?: string; entries: Array<{ draft: Omit<TravelTicket, 'id' | 'createdAt'>; badges: string[] }> }> {
+    const imageDataUrl = await compressTicketImage(file);
+    onPreview?.(imageDataUrl);
+    const linkedTrip = baseDraft.tripId ? trips.find((item) => item.id === baseDraft.tripId) : null;
+    const result = await plannerApi<{ bookings: BookingRecord[]; providerLabel?: string }>(
+      'booking-parse',
+      {
+        imageDataUrl,
+        planContext: linkedTrip ? {
+          startDate: linkedTrip.startDate,
+          endDate: linkedTrip.endDate,
+          cities: linkedTrip.cities.map((c) => c.name),
+        } : undefined,
+      },
+      AbortSignal.timeout(95000),
+      (stage) => onStage?.(stage),
+    );
+    const matched = (result.bookings ?? []).filter(
+      (b) => b.kind === 'train' || b.kind === 'flight' || b.kind === 'hotel' || b.kind === 'ticket',
+    );
+    if (matched.length === 0) {
+      throw new Error('未在图片中识别到车票、航班、酒店或门票信息');
+    }
+    return {
+      previewUrl: imageDataUrl,
+      providerLabel: result.providerLabel,
+      entries: matched.map((b) => bookingToTicketDraft(b, baseDraft)),
+    };
+  }
+
+  async function runBatchScanQueue(
+    queue: Array<{ id: string; file: File; fileName: string }>,
+    baseDraft: Omit<TravelTicket, 'id' | 'createdAt'>,
+  ) {
+    if (queue.length === 0) return;
+    batchCancelRef.current = false;
+    setBatchRunning(true);
+    setScanError('');
+    setScanStatus('');
+
+    try {
+      for (const task of queue) {
+        if (batchCancelRef.current) {
+          setBatchItems((prev) =>
+            prev.map((item) =>
+              item.id === task.id && item.status === 'pending'
+                ? { ...item, status: 'error', error: '已停止识别' }
+                : item,
+            ),
+          );
+          continue;
+        }
+
+        setBatchItems((prev) =>
+          prev.map((item) =>
+            item.id === task.id
+              ? { ...item, status: 'scanning', stageText: '正在压缩并读取票面…', error: undefined }
+              : item,
+          ),
+        );
+
+        try {
+          const parsed = await recognizeSingleFile(
+            task.file,
+            baseDraft,
+            (stage) => {
+              setBatchItems((prev) =>
+                prev.map((item) => (item.id === task.id ? { ...item, stageText: stage } : item)),
+              );
+            },
+            (previewUrl) => {
+              setBatchItems((prev) =>
+                prev.map((item) => (item.id === task.id ? { ...item, previewUrl } : item)),
+              );
+            },
+          );
+
+          setBatchItems((prev) => {
+            const idx = prev.findIndex((item) => item.id === task.id);
+            if (idx === -1) return prev;
+            const nextItems: BatchScanItem[] = parsed.entries.map((entry, entryIdx) => ({
+              id: entryIdx === 0 ? task.id : createLocalId(),
+              fileName: parsed.entries.length > 1 ? `${task.fileName} (${entryIdx + 1}/${parsed.entries.length})` : task.fileName,
+              previewUrl: parsed.previewUrl,
+              file: entryIdx === 0 ? task.file : undefined,
+              status: 'ready',
+              selected: true,
+              draft: entry.draft,
+              badges: entry.badges,
+              providerLabel: parsed.providerLabel,
+            }));
+            return [...prev.slice(0, idx), ...nextItems, ...prev.slice(idx + 1)];
+          });
+        } catch (error) {
+          const msg = error instanceof Error ? error.message : '识票失败，请重试或手动填写';
+          setBatchItems((prev) =>
+            prev.map((item) =>
+              item.id === task.id
+                ? { ...item, status: 'error', error: msg, stageText: undefined, selected: false }
+                : item,
+            ),
+          );
+        }
+      }
+    } finally {
+      setBatchRunning(false);
+    }
+  }
+
+  async function parseTicketFiles(fileList: FileList | File[] | null, baseOverride?: Omit<TravelTicket, 'id' | 'createdAt'>) {
+    if (!fileList || parsingShot || batchRunning) return;
+    const rawFiles = Array.from(fileList);
+    if (rawFiles.length === 0) return;
+    const imageFiles = rawFiles.filter((file) => file.type.startsWith('image/'));
+    if (imageFiles.length === 0) {
       setScanError('请选择图片格式的票据截图或纸质车票照片');
       return;
     }
-    setParsingShot(true);
-    setScanError('');
-    setScanBadges([]);
-    setLookupError('');
-    setScanStatus('正在识别票据（支持电子截图与蓝/红纸质火车票）…');
-    try {
-      const bitmap = await createImageBitmap(file);
-      let imageDataUrl = '';
+
+    const baseDraft = baseOverride ?? {
+      ...draft,
+      fromPlace: '',
+      toPlace: '',
+      code: '',
+      seatOrGate: '',
+      arriveTime: '',
+      endDate: '',
+      price: 0,
+      note: '',
+    };
+
+    // 编辑已有票据，或当前非批量模式下仅选了 1 张图：优先单票体验（若单图识别出多张票会自动转入批量列表）
+    const shouldTrySingle = Boolean(editingId) || (batchItems.length === 0 && imageFiles.length === 1);
+    if (shouldTrySingle) {
+      const file = imageFiles[0];
+      setParsingShot(true);
+      setScanError('');
+      setScanBadges([]);
+      setLookupError('');
+      setScanStatus('正在识别票据（支持电子截图与蓝/红纸质火车票）…');
       try {
-        const scale = Math.min(1, 1800 / Math.max(bitmap.width, bitmap.height));
-        const canvas = document.createElement('canvas');
-        canvas.width = Math.max(1, Math.round(bitmap.width * scale));
-        canvas.height = Math.max(1, Math.round(bitmap.height * scale));
-        canvas.getContext('2d')?.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
-        const blob = await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, 'image/jpeg', 0.92));
-        if (!blob) throw new Error('票据图片处理失败');
-        imageDataUrl = await new Promise<string>((resolve, reject) => {
-          const reader = new FileReader();
-          reader.onload = () => resolve(String(reader.result || ''));
-          reader.onerror = () => reject(reader.error ?? new Error('读取图片失败'));
-          reader.readAsDataURL(blob);
-        });
-        setScanPreviewUrl(imageDataUrl);
+        const parsed = await recognizeSingleFile(
+          file,
+          editingId ? draft : baseDraft,
+          (stage) => setScanStatus(stage),
+          (previewUrl) => setScanPreviewUrl(previewUrl),
+        );
+        if (!editingId && parsed.entries.length > 1) {
+          const multiItems: BatchScanItem[] = parsed.entries.map((entry, idx) => ({
+            id: createLocalId(),
+            fileName: `${file.name || '票据截图'} (${idx + 1}/${parsed.entries.length})`,
+            previewUrl: parsed.previewUrl,
+            file: idx === 0 ? file : undefined,
+            status: 'ready',
+            selected: true,
+            draft: entry.draft,
+            badges: entry.badges,
+            providerLabel: parsed.providerLabel,
+          }));
+          setBatchItems(multiItems);
+          setScanStatus(`单张图片识别到 ${multiItems.length} 张票据${parsed.providerLabel ? `（${parsed.providerLabel}）` : ''}，可核对后一键全部收入票夹`);
+          setScanBadges([]);
+        } else {
+          const first = parsed.entries[0];
+          setDraft((prev) => ({
+            ...prev,
+            ...first.draft,
+            tripId: prev.tripId,
+            tripLabel: prev.tripLabel,
+            passenger: prev.passenger,
+          }));
+          if (first.draft.price > 0) {
+            setPriceText(String(first.draft.price));
+          }
+          setScanBadges(first.badges);
+          setScanStatus(`已自动识别并填入${parsed.providerLabel ? `（${parsed.providerLabel}）` : ''}，核对后点「收入票夹」即可`);
+        }
+      } catch (error) {
+        setScanError(error instanceof Error ? error.message : '识票失败，请裁切票面或手动填写');
+        setScanStatus('');
       } finally {
-        bitmap.close();
+        setParsingShot(false);
       }
-      const linkedTrip = draft.tripId ? trips.find((item) => item.id === draft.tripId) : null;
-      const result = await plannerApi<{ bookings: BookingRecord[]; providerLabel?: string }>(
-        'booking-parse',
-        {
-          imageDataUrl,
-          planContext: linkedTrip ? {
-            startDate: linkedTrip.startDate,
-            endDate: linkedTrip.endDate,
-            cities: linkedTrip.cities.map((c) => c.name),
-          } : undefined,
-        },
-        AbortSignal.timeout(95000),
-        (stage) => setScanStatus(stage),
-      );
-      const first = result.bookings?.find((b) => b.kind === 'train' || b.kind === 'flight' || b.kind === 'hotel' || b.kind === 'ticket');
-      if (!first) throw new Error('未在图片中识别到车票、航班、酒店或门票信息');
-      const nextKind: TicketKind = first.kind === 'flight'
-        ? 'flight'
-        : first.kind === 'hotel'
-          ? 'hotel'
-          : first.kind === 'ticket'
-            ? 'ticket'
-            : 'train';
-      const nextFrom = first.kind === 'hotel'
-        ? (first.city || first.fromLocation || '')
-        : (first.fromLocation || first.city || '');
-      const nextTo = first.kind === 'hotel'
-        ? (first.hotelName || first.title || first.toLocation || '')
-        : (first.toLocation || (first.kind === 'ticket' ? first.title : '') || '');
-      setDraft((prev) => ({
-        ...prev,
-        kind: nextKind,
-        fromPlace: nextFrom || prev.fromPlace,
-        toPlace: nextTo || prev.toPlace,
-        date: first.date || prev.date,
-        endDate: first.endDate || prev.endDate || '',
-        time: first.startTime || (nextKind === 'hotel' ? '' : prev.time),
-        arriveTime: first.endTime || prev.arriveTime,
-        code: first.code || prev.code,
-        seatOrGate: first.seatOrRoom || prev.seatOrGate,
-        note: first.note || prev.note,
-      }));
-      if (first.amountYuan != null && Number.isFinite(first.amountYuan)) {
-        setPriceText(String(first.amountYuan));
-      }
-      const badges: string[] = [];
-      if (nextKind === 'hotel') {
-        if (nextTo) badges.push(nextTo);
-        if (nextFrom) badges.push(nextFrom);
-        if (first.date) badges.push(first.endDate ? `${first.date} → ${first.endDate}` : `${first.date} 入住`);
-        if (first.amountYuan != null && Number.isFinite(first.amountYuan)) badges.push(`¥${first.amountYuan}`);
-        if (first.seatOrRoom) badges.push(first.seatOrRoom);
-      } else {
-        if (first.code) badges.push(first.code);
-        if (nextFrom || nextTo) badges.push([nextFrom, nextTo].filter(Boolean).join(' → '));
-        if (first.date) badges.push(first.startTime ? `${first.date} ${first.startTime}` : first.date);
-        else if (first.startTime) badges.push(first.startTime);
-        if (first.amountYuan != null && Number.isFinite(first.amountYuan)) badges.push(`¥${first.amountYuan}`);
-        if (first.seatOrRoom) badges.push(first.seatOrRoom);
-      }
-      setScanBadges(badges);
-      setScanStatus(`已自动识别并填入${result.providerLabel ? `（${result.providerLabel}）` : ''}，核对后点「收入票夹」即可`);
-    } catch (error) {
-      setScanError(error instanceof Error ? error.message : '识票失败，请裁切票面或手动填写');
-      setScanStatus('');
-    } finally {
-      setParsingShot(false);
+      return;
     }
+
+    // 多图批量模式（或向已有批量列表追加图片）
+    const remainingSlots = Math.max(0, MAX_BATCH_UPLOAD_COUNT - batchItems.length);
+    if (remainingSlots <= 0) {
+      onError(t(`单次最多批量处理 ${MAX_BATCH_UPLOAD_COUNT} 张票据，请先导入当前列表`, `Up to ${MAX_BATCH_UPLOAD_COUNT} tickets per batch`));
+      return;
+    }
+    const accepted = imageFiles.slice(0, remainingSlots);
+    if (imageFiles.length > remainingSlots) {
+      onNotice(t(`单次最多处理 ${MAX_BATCH_UPLOAD_COUNT} 张，已先载入前 ${accepted.length} 张`, `Loaded first ${accepted.length} images (max ${MAX_BATCH_UPLOAD_COUNT})`));
+    }
+
+    const newTasks = accepted.map((file, i) => ({
+      id: createLocalId(),
+      file,
+      fileName: file.name || `票据 ${batchItems.length + i + 1}`,
+    }));
+
+    setBatchItems((prev) => [
+      ...prev,
+      ...newTasks.map<BatchScanItem>((task) => ({
+        id: task.id,
+        fileName: task.fileName,
+        previewUrl: '',
+        file: task.file,
+        status: 'pending',
+        stageText: '排队等待识别…',
+        selected: false,
+      })),
+    ]);
+
+    void runBatchScanQueue(newTasks, baseDraft);
+  }
+
+  function handleRetryBatchItem(itemId: string) {
+    if (batchRunning || parsingShot) return;
+    const target = batchItems.find((item) => item.id === itemId);
+    if (!target?.file) return;
+    const baseDraft: Omit<TravelTicket, 'id' | 'createdAt'> = {
+      ...draft,
+      fromPlace: '',
+      toPlace: '',
+      code: '',
+      seatOrGate: '',
+      arriveTime: '',
+      endDate: '',
+      price: 0,
+      note: '',
+    };
+    void runBatchScanQueue([{ id: target.id, file: target.file, fileName: target.fileName }], baseDraft);
+  }
+
+  function handleLoadBatchItemToForm(item: BatchScanItem) {
+    if (!item.draft) return;
+    setDraft((prev) => ({
+      ...item.draft!,
+      tripId: prev.tripId,
+      tripLabel: prev.tripLabel,
+      passenger: prev.passenger || item.draft!.passenger,
+    }));
+    setPriceText(item.draft.price > 0 ? String(item.draft.price) : '');
+    setScanPreviewUrl(item.previewUrl);
+    setScanBadges(item.badges ?? []);
+    setScanError('');
+    setScanStatus('已将此票据载入下方表单，修改后点「收入票夹」保存');
+    setBatchItems((prev) => prev.filter((x) => x.id !== item.id));
+  }
+
+  function handleSaveBatchTickets() {
+    const selectedReady = batchItems.filter((item) => item.status === 'ready' && item.selected && item.draft);
+    if (selectedReady.length === 0) {
+      onError(t('请至少勾选 1 张已识别成功的票据', 'Select at least one recognized ticket'));
+      return;
+    }
+    const linkedTrip = draft.tripId ? trips.find((item) => item.id === draft.tripId) : null;
+    const nowIso = new Date().toISOString();
+    const newRecords: TravelTicket[] = selectedReady.map((item) => {
+      const d = item.draft!;
+      return {
+        id: createLocalId(),
+        ...d,
+        tripId: draft.tripId,
+        tripLabel: linkedTrip ? linkedTrip.title : draft.tripLabel.trim(),
+        fromPlace: d.fromPlace.trim(),
+        toPlace: d.toPlace.trim(),
+        code: d.code.trim(),
+        seatOrGate: d.seatOrGate.trim(),
+        passenger: (draft.passenger || d.passenger).trim(),
+        note: d.note.trim(),
+        price: Number.isFinite(d.price) && d.price >= 0 ? d.price : 0,
+        createdAt: nowIso,
+      };
+    });
+
+    const next = [...tickets, ...newRecords];
+    persistTickets(next);
+    const importedIds = new Set(selectedReady.map((item) => item.id));
+    const remaining = batchItems.filter((item) => !importedIds.has(item.id));
+    setBatchItems(remaining);
+    if (remaining.length === 0) {
+      setEditorOpen(false);
+    }
+
+    const groupAfter = selectedGroup.startsWith('trip:')
+      ? next.filter((item) => item.tripId === selectedGroup.slice(5))
+      : selectedGroup.startsWith('label:')
+        ? next.filter((item) => !item.tripId && item.tripLabel.trim() === selectedGroup.slice(6))
+        : next;
+    const nextSegments = extractRouteSegments(groupAfter);
+    if (nextSegments.length > 0) {
+      setInlineRouteOpen(true);
+      const nextKm = nextSegments.reduce((sum, seg) => sum + seg.distanceKm, 0);
+      onNotice(t(
+        `已批量收入 ${newRecords.length} 张票据，路线图已同步（约 ${nextKm} km）`,
+        `Imported ${newRecords.length} tickets & synced route (~${nextKm} km)`,
+      ));
+    } else {
+      onNotice(t(
+        `已批量收入 ${newRecords.length} 张票据，并同步至成就珍藏墙`,
+        `Imported ${newRecords.length} tickets to Wallet & Achievements`,
+      ));
+    }
+  }
+
+  function handleQuickBatchFiles(fileList: FileList | null) {
+    if (!fileList || fileList.length === 0) return;
+    const filesCopy = Array.from(fileList);
+    const base = openNewEditor('train', false);
+    void parseTicketFiles(filesCopy, base);
   }
 
   function handleSaveTicket() {
@@ -1198,9 +1536,32 @@ export default function TicketWalletView({ trips, initialTripId = null, lockedTr
   }
 
   const kindMeta = TICKET_KIND_META[draft.kind];
+  const readyBatchItems = batchItems.filter((item) => item.status === 'ready');
+  const selectedBatchCount = readyBatchItems.filter((item) => item.selected).length;
+  const failedBatchCount = batchItems.filter((item) => item.status === 'error').length;
+  const doneBatchCount = batchItems.filter((item) => item.status === 'ready' || item.status === 'error').length;
+
+  function closeEditor() {
+    batchCancelRef.current = true;
+    setBatchRunning(false);
+    setBatchItems([]);
+    setEditorOpen(false);
+  }
 
   return (
     <section className={`ticket-wallet-page${compactMode ? ' is-embedded' : ''}`}>
+      <input
+        ref={batchQuickInputRef}
+        type="file"
+        accept="image/*"
+        multiple
+        hidden
+        onChange={(e) => {
+          const files = e.target.files;
+          handleQuickBatchFiles(files);
+          e.target.value = '';
+        }}
+      />
       <div className={compactMode ? 'ticket-wallet-embedded-head' : 'card ticket-wallet-hero is-refined'}>
         {!compactMode && (
           <div className="ticket-wallet-banner">
@@ -1266,10 +1627,19 @@ export default function TicketWalletView({ trips, initialTripId = null, lockedTr
               <TicketSvgIcon name="route" size={14} /> {t('出行路线图', 'Route Map')}
             </button>
           </div>
-          <div className="ticket-export-actions is-balanced">
+          <div className="ticket-export-actions is-balanced is-triple">
             <button type="button" className="primary ticket-icon-btn" onClick={() => openNewEditor('train')}>
               <TicketSvgIcon name="plus" size={14} />
               <span>{t('记一张票', 'Add Ticket')}</span>
+            </button>
+            <button
+              type="button"
+              className="secondary ticket-icon-btn"
+              disabled={batchRunning || parsingShot}
+              onClick={() => batchQuickInputRef.current?.click()}
+            >
+              <TicketSvgIcon name="scan" size={14} />
+              <span>{t('批量识票', 'Batch Scan')}</span>
             </button>
             {subView === 'wallet' ? (
               <button
@@ -1279,7 +1649,7 @@ export default function TicketWalletView({ trips, initialTripId = null, lockedTr
                 onClick={() => void handleExportCollage()}
               >
                 <TicketSvgIcon name="collage" size={14} />
-                <span>{t('导出票夹长图', 'Export Collage')}</span>
+                <span>{t('导出长图', 'Collage')}</span>
               </button>
             ) : (
               <button
@@ -1289,7 +1659,7 @@ export default function TicketWalletView({ trips, initialTripId = null, lockedTr
                 onClick={() => void handleExportRouteMap()}
               >
                 <TicketSvgIcon name="download" size={14} />
-                <span>{t('保存路线海报', 'Save Poster')}</span>
+                <span>{t('保存海报', 'Poster')}</span>
               </button>
             )}
           </div>
@@ -1301,47 +1671,56 @@ export default function TicketWalletView({ trips, initialTripId = null, lockedTr
         <div className="card ticket-editor-card is-polished">
           <div className="ticket-editor-head">
             <div className="ticket-editor-head-copy">
-              <span className="ticket-editor-kicker">{editingId ? 'EDIT TICKET' : 'SMART TICKET ENTRY'}</span>
-              <h3>{editingId ? t('编辑票据', 'Edit Ticket') : t('添加一张出行票据', 'Add Travel Ticket')}</h3>
+              <span className="ticket-editor-kicker">{editingId ? 'EDIT TICKET' : batchItems.length > 0 ? 'BATCH TICKET IMPORT' : 'SMART TICKET ENTRY'}</span>
+              <h3>
+                {editingId
+                  ? t('编辑票据', 'Edit Ticket')
+                  : batchItems.length > 0
+                    ? t(`批量导入出行票据（${batchItems.length} 项）`, `Batch Import (${batchItems.length})`)
+                    : t('添加一张出行票据', 'Add Travel Ticket')}
+              </h3>
             </div>
-            <button type="button" className="ticket-editor-close" onClick={() => setEditorOpen(false)}>
+            <button type="button" className="ticket-editor-close" onClick={closeEditor}>
               {t('取消', 'Cancel')}
             </button>
           </div>
 
-          <div className="ticket-kind-chips">
-            {TICKET_KINDS.map((kind) => {
-              const meta = TICKET_KIND_META[kind];
-              return (
-                <button
-                  key={kind}
-                  type="button"
-                  className={`ticket-kind-chip${draft.kind === kind ? ' is-active' : ''}`}
-                  onClick={() => {
-                    setDraft((prev) => ({ ...prev, kind }));
-                    setLookupStatus('');
-                    setLookupError('');
-                    setLookupStops([]);
-                  }}
-                >
-                  <TicketSvgIcon name={KIND_ICON_MAP[kind]} size={14} />
-                  <span>{meta.label}</span>
-                </button>
-              );
-            })}
-          </div>
+          {batchItems.length === 0 && (
+            <div className="ticket-kind-chips">
+              {TICKET_KINDS.map((kind) => {
+                const meta = TICKET_KIND_META[kind];
+                return (
+                  <button
+                    key={kind}
+                    type="button"
+                    className={`ticket-kind-chip${draft.kind === kind ? ' is-active' : ''}`}
+                    onClick={() => {
+                      setDraft((prev) => ({ ...prev, kind }));
+                      setLookupStatus('');
+                      setLookupError('');
+                      setLookupStops([]);
+                    }}
+                  >
+                    <TicketSvgIcon name={KIND_ICON_MAP[kind]} size={14} />
+                    <span>{meta.label}</span>
+                  </button>
+                );
+              })}
+            </div>
+          )}
 
-          {/* 智能识票区：支持电子截图 + 蓝/红纸质火车票拍照 */}
-          <div className={`ticket-scan-zone${parsingShot ? ' is-scanning' : ''}${scanError ? ' is-error' : ''}${scanBadges.length > 0 ? ' is-success' : ''}`}>
+          {/* 智能识票区：支持单张/多选批量电子截图 + 蓝/红纸质火车票拍照 */}
+          <div className={`ticket-scan-zone${parsingShot || batchRunning ? ' is-scanning' : ''}${scanError ? ' is-error' : ''}${scanBadges.length > 0 || readyBatchItems.length > 0 ? ' is-success' : ''}`}>
             <input
               ref={shotInputRef}
               type="file"
               accept="image/*"
+              multiple={!editingId}
               hidden
               onChange={(e) => {
-                const file = e.target.files?.[0] ?? null;
+                const files = e.target.files ? Array.from(e.target.files) : null;
                 e.target.value = '';
-                void parseTicketScreenshot(file);
+                void parseTicketFiles(files);
               }}
             />
             <input
@@ -1351,14 +1730,14 @@ export default function TicketWalletView({ trips, initialTripId = null, lockedTr
               capture="environment"
               hidden
               onChange={(e) => {
-                const file = e.target.files?.[0] ?? null;
+                const files = e.target.files ? Array.from(e.target.files) : null;
                 e.target.value = '';
-                void parseTicketScreenshot(file);
+                void parseTicketFiles(files);
               }}
             />
 
             <div className="ticket-scan-main">
-              {scanPreviewUrl ? (
+              {scanPreviewUrl && batchItems.length === 0 ? (
                 <div className="ticket-scan-thumb">
                   <img src={scanPreviewUrl} alt="已选票据预览" />
                   {parsingShot && <span className="ticket-scan-beam" aria-hidden="true" />}
@@ -1371,14 +1750,20 @@ export default function TicketWalletView({ trips, initialTripId = null, lockedTr
 
               <div className="ticket-scan-copy">
                 <strong>
-                  {parsingShot
-                    ? t('正在识别票面信息…', 'Scanning ticket…')
-                    : t('智能识票 · 电子截图 / 纸质车票', 'Smart Ticket Scan · Screenshot & Paper')}
+                  {batchRunning
+                    ? t(`正在批量识别（${doneBatchCount}/${batchItems.length}）…`, `Batch scanning (${doneBatchCount}/${batchItems.length})…`)
+                    : parsingShot
+                      ? t('正在识别票面信息…', 'Scanning ticket…')
+                      : t('智能识票 · 支持多图批量上传', 'Smart Scan · Single or Batch Upload')}
                 </strong>
                 <p>
-                  {parsingShot
-                    ? (scanStatus || t('正在增强票面文字并提取字段…', 'Enhancing contrast and reading text…'))
-                    : t('支持 12306/携程/美团/飞猪/华住/亚朵等订单截图、蓝/红纸质火车票与登机牌', 'Supports 12306, Ctrip, Meituan, Fliggy hotel/flight screenshots & paper train tickets')}
+                  {batchRunning
+                    ? t('逐张增强识别中，完成后可勾选并一键收入票夹', 'Scanning tickets one by one; review and import all in one tap')
+                    : parsingShot
+                      ? (scanStatus || t('正在增强票面文字并提取字段…', 'Enhancing contrast and reading text…'))
+                      : editingId
+                        ? t('支持 12306/携程/美团/飞猪/华住/亚朵等订单截图、蓝/红纸质火车票与登机牌', 'Supports 12306, Ctrip, Meituan, Fliggy screenshots & paper train tickets')
+                        : t('可一次多选最多 20 张截图或车票照片批量识别（12306/携程/美团/飞猪/华住/纸质票）', 'Select up to 20 screenshots or paper ticket photos at once for batch OCR')}
                 </p>
               </div>
 
@@ -1386,16 +1771,22 @@ export default function TicketWalletView({ trips, initialTripId = null, lockedTr
                 <button
                   type="button"
                   className="ticket-scan-btn is-primary"
-                  disabled={parsingShot || lookingUp}
+                  disabled={parsingShot || batchRunning || lookingUp}
                   onClick={() => shotInputRef.current?.click()}
                 >
                   <TicketSvgIcon name="scan" size={14} />
-                  <span>{scanPreviewUrl ? t('重新选图', 'Rescan') : t('选图识票', 'Upload')}</span>
+                  <span>
+                    {batchItems.length > 0
+                      ? t('继续添图', 'Add More')
+                      : editingId
+                        ? (scanPreviewUrl ? t('重新选图', 'Rescan') : t('选图识票', 'Upload'))
+                        : t('选图 / 批量', 'Upload / Batch')}
+                  </span>
                 </button>
                 <button
                   type="button"
                   className="ticket-scan-btn"
-                  disabled={parsingShot || lookingUp}
+                  disabled={parsingShot || batchRunning || lookingUp}
                   onClick={() => cameraInputRef.current?.click()}
                 >
                   <TicketSvgIcon name="camera" size={14} />
@@ -1404,13 +1795,13 @@ export default function TicketWalletView({ trips, initialTripId = null, lockedTr
               </div>
             </div>
 
-            {scanStatus && !parsingShot && !scanError && (
+            {scanStatus && !parsingShot && !batchRunning && !scanError && (
               <div className="ticket-scan-feedback is-ok">
                 <div className="ticket-scan-feedback-head">
                   <TicketSvgIcon name="check" size={14} />
                   <span>{scanStatus}</span>
                 </div>
-                {scanBadges.length > 0 && (
+                {scanBadges.length > 0 && batchItems.length === 0 && (
                   <div className="ticket-scan-badges">
                     {scanBadges.map((badge, i) => (
                       <span key={`${badge}-${i}`} className="ticket-scan-badge">{badge}</span>
@@ -1430,6 +1821,208 @@ export default function TicketWalletView({ trips, initialTripId = null, lockedTr
               </div>
             )}
           </div>
+
+          {/* 批量识票结果队列 */}
+          {batchItems.length > 0 && (
+            <div className="ticket-batch-panel">
+              <div className="ticket-batch-head">
+                <div className="ticket-batch-summary">
+                  <strong>
+                    {batchRunning
+                      ? t(`批量识别中：已完成 ${doneBatchCount} / ${batchItems.length}`, `Scanning ${doneBatchCount} / ${batchItems.length}`)
+                      : t(
+                        `已识别 ${readyBatchItems.length} 张可导入${failedBatchCount > 0 ? ` · ${failedBatchCount} 张失败` : ''}`,
+                        `${readyBatchItems.length} ready${failedBatchCount > 0 ? ` · ${failedBatchCount} failed` : ''}`,
+                      )}
+                  </strong>
+                  {readyBatchItems.length > 0 && !batchRunning && (
+                    <button
+                      type="button"
+                      className="text-button"
+                      onClick={() => {
+                        const allSelected = selectedBatchCount === readyBatchItems.length;
+                        setBatchItems((prev) =>
+                          prev.map((item) => (item.status === 'ready' ? { ...item, selected: !allSelected } : item)),
+                        );
+                      }}
+                    >
+                      {selectedBatchCount === readyBatchItems.length ? t('取消全选', 'Unselect All') : t('全选', 'Select All')}
+                    </button>
+                  )}
+                </div>
+                <div className="ticket-batch-head-actions">
+                  {batchRunning ? (
+                    <button
+                      type="button"
+                      className="text-button"
+                      onClick={() => {
+                        batchCancelRef.current = true;
+                      }}
+                    >
+                      {t('停止识别', 'Stop')}
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      className="text-button"
+                      onClick={() => {
+                        setBatchItems([]);
+                        setScanStatus('');
+                      }}
+                    >
+                      {t('清空列表', 'Clear')}
+                    </button>
+                  )}
+                </div>
+              </div>
+
+              <div className="ticket-batch-list">
+                {batchItems.map((item) => {
+                  const kind = item.draft?.kind ?? 'train';
+                  return (
+                    <div
+                      key={item.id}
+                      className={`ticket-batch-item is-${item.status}${item.selected ? ' is-selected' : ''}`}
+                    >
+                      <label className="ticket-batch-check">
+                        <input
+                          type="checkbox"
+                          disabled={item.status !== 'ready'}
+                          checked={item.status === 'ready' && item.selected}
+                          onChange={(e) => {
+                            const checked = e.target.checked;
+                            setBatchItems((prev) =>
+                              prev.map((x) => (x.id === item.id ? { ...x, selected: checked } : x)),
+                            );
+                          }}
+                        />
+                      </label>
+                      <div className="ticket-batch-thumb">
+                        {item.previewUrl ? (
+                          <img src={item.previewUrl} alt={item.fileName} />
+                        ) : (
+                          <TicketSvgIcon name="scan" size={16} />
+                        )}
+                        {item.status === 'scanning' && <span className="ticket-scan-beam" aria-hidden="true" />}
+                      </div>
+                      <div className="ticket-batch-info">
+                        <div className="ticket-batch-title">
+                          {item.status === 'ready' && (
+                            <span className="ticket-batch-kind-pill">
+                              <TicketSvgIcon name={KIND_ICON_MAP[kind]} size={12} />
+                              {TICKET_KIND_META[kind].label}
+                            </span>
+                          )}
+                          <strong>{formatBatchItemTitle(item)}</strong>
+                        </div>
+                        {item.status === 'ready' && item.badges && item.badges.length > 0 && (
+                          <div className="ticket-scan-badges">
+                            {item.badges.map((badge, bi) => (
+                              <span key={`${item.id}-${bi}`} className="ticket-scan-badge">{badge}</span>
+                            ))}
+                          </div>
+                        )}
+                        {item.status === 'pending' && (
+                          <small className="ticket-batch-status">{item.stageText || t('排队等待识别…', 'Queued…')}</small>
+                        )}
+                        {item.status === 'scanning' && (
+                          <small className="ticket-batch-status is-active">{item.stageText || t('正在识别票面…', 'Scanning…')}</small>
+                        )}
+                        {item.status === 'error' && (
+                          <small className="ticket-batch-status is-error">{item.error || t('识别失败', 'Failed')}</small>
+                        )}
+                      </div>
+                      <div className="ticket-batch-item-actions">
+                        {item.status === 'ready' && !batchRunning && (
+                          <button
+                            type="button"
+                            className="text-button"
+                            onClick={() => handleLoadBatchItemToForm(item)}
+                          >
+                            {t('细改', 'Edit')}
+                          </button>
+                        )}
+                        {item.status === 'error' && item.file && !batchRunning && (
+                          <button
+                            type="button"
+                            className="text-button"
+                            onClick={() => handleRetryBatchItem(item.id)}
+                          >
+                            {t('重试', 'Retry')}
+                          </button>
+                        )}
+                        {item.status !== 'scanning' && (
+                          <button
+                            type="button"
+                            className="text-button"
+                            onClick={() => setBatchItems((prev) => prev.filter((x) => x.id !== item.id))}
+                          >
+                            {t('移除', 'Remove')}
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+
+              {!lockedTripId && (
+                <div className="ticket-batch-trip-row">
+                  <label>
+                    {t('批量归属旅行（可选）', 'Assign Trip (optional)')}
+                    <ThemedSelect
+                      value={draft.tripId ?? ''}
+                      title={t('选择归属旅行', 'Select Trip')}
+                      options={[
+                        { value: '', label: t('不关联已有旅行（自定义出行名）', 'Custom trip name') },
+                        ...trips.map((trip) => ({ value: trip.id, label: `${trip.title} · ${trip.startDate}` })),
+                      ]}
+                      onChange={(val) => {
+                        const found = trips.find((item) => item.id === val);
+                        setDraft((prev) => ({
+                          ...prev,
+                          tripId: val || null,
+                          tripLabel: found ? found.title : prev.tripLabel,
+                        }));
+                      }}
+                    />
+                  </label>
+                  {!draft.tripId && (
+                    <label>
+                      {t('出行分组名（生成同次路线图）', 'Trip Group Name')}
+                      <input
+                        value={draft.tripLabel}
+                        placeholder={t('例如：2026 春日南京行', 'e.g. Nanjing Weekend')}
+                        onChange={(e) => setDraft((prev) => ({ ...prev, tripLabel: e.target.value }))}
+                      />
+                    </label>
+                  )}
+                </div>
+              )}
+
+              <div className="ticket-editor-actions">
+                <button type="button" className="secondary" onClick={closeEditor}>
+                  {t('取消', 'Cancel')}
+                </button>
+                <button
+                  type="button"
+                  className="primary ticket-icon-btn"
+                  disabled={batchRunning || selectedBatchCount === 0}
+                  onClick={handleSaveBatchTickets}
+                >
+                  <TicketSvgIcon name="ticket" size={15} />
+                  <span>
+                    {batchRunning
+                      ? t(`正在识别（${doneBatchCount}/${batchItems.length}）…`, `Scanning (${doneBatchCount}/${batchItems.length})…`)
+                      : t(`全部收入票夹（${selectedBatchCount} 张）`, `Import Selected (${selectedBatchCount})`)}
+                  </span>
+                </button>
+              </div>
+            </div>
+          )}
+
+          {batchItems.length === 0 && (
+          <>
 
           <div className="entry-form ticket-editor-grid">
             {(draft.kind === 'train' || draft.kind === 'flight') && (
@@ -1671,7 +2264,7 @@ export default function TicketWalletView({ trips, initialTripId = null, lockedTr
           </div>
 
           <div className="ticket-editor-actions">
-            <button type="button" className="secondary" onClick={() => setEditorOpen(false)}>
+            <button type="button" className="secondary" onClick={closeEditor}>
               {t('取消', 'Cancel')}
             </button>
             <button type="button" className="primary ticket-icon-btn" onClick={handleSaveTicket}>
@@ -1679,6 +2272,8 @@ export default function TicketWalletView({ trips, initialTripId = null, lockedTr
               <span>{editingId ? t('保存修改', 'Save Changes') : t('收入票夹', 'Save to Wallet')}</span>
             </button>
           </div>
+          </>
+          )}
         </div>
       )}
 
@@ -1695,7 +2290,10 @@ export default function TicketWalletView({ trips, initialTripId = null, lockedTr
               )}
             </p>
             <div className="ticket-quick-add-row">
-              <button type="button" className="primary ticket-icon-btn" onClick={() => openNewEditor('train')}>
+              <button type="button" className="primary ticket-icon-btn" onClick={() => batchQuickInputRef.current?.click()}>
+                <TicketSvgIcon name="scan" size={15} /><span>{t('批量识票导入', 'Batch Scan')}</span>
+              </button>
+              <button type="button" className="secondary ticket-icon-btn" onClick={() => openNewEditor('train')}>
                 <TicketSvgIcon name="train" size={15} /><span>记一张高铁票</span>
               </button>
               <button type="button" className="secondary ticket-icon-btn" onClick={() => openNewEditor('flight')}>
