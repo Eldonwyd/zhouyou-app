@@ -346,6 +346,8 @@
 .planner-notes p { line-height: 1.7; }
 .planner-history { padding: 22px; margin-bottom: 20px; }
 .planner-history > div { display: flex; justify-content: space-between; align-items: center; gap: 15px; padding: 12px 0; border-top:1px solid var(--bd-e5eded); font-size: 12px; }
+.planner-history-actions { display: inline-flex; align-items: center; gap: 10px; flex-shrink: 0; }
+.planner-history-actions .text-button.danger { color: var(--danger, #c44536); }
 .planner-alternatives > div { padding: 15px 0; border-top:1px solid var(--bd-e8edeb); font-size: 13px; }
 .planner-alternatives p { font-size: 12px; line-height: 1.8; }
 .planner-recommendation-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 24px; }

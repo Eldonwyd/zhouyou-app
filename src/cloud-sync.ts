@@ -777,6 +777,15 @@ async function runSyncWithCloudInternal(forceFull: boolean): Promise<SyncResult>
     const dirtyEntry = dirtySnapshot[key];
     const prevMeta = metaMap[cp.id];
     const lp = localPlansById.get(cp.id);
+    if (dirtyEntry?.deleted) {
+      if (cp.deletedAt) {
+        delete metaMap[cp.id];
+        resolvedConflictDirtyKeys.push(key);
+        continue;
+      }
+      // 本机显式删除尚未推送到云端：跳过云端拉取，交给后面的墓碑推送逻辑把删除同步到云端
+      continue;
+    }
     if (dirtyEntry && !dirtyEntry.deleted && !cp.deletedAt && cp.payload && lp) {
       const sanitizedLp = sanitizeAiPlanForPush(lp);
       const sameContent = JSON.stringify(cp.payload) === JSON.stringify(sanitizedLp);
@@ -1039,6 +1048,10 @@ async function runSyncWithCloudInternal(forceFull: boolean): Promise<SyncResult>
         const clearedPlanKeys: string[] = [];
         for (const item of chunk) {
           if (!conflictIds.has(item.id)) {
+            if (item.deleted) {
+              delete metaMap[item.id];
+              pushedPlans += 1;
+            }
             const dk = planDirtyKeyById.get(item.id);
             if (dk) clearedPlanKeys.push(dk);
           }

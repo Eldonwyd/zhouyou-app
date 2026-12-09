@@ -1,6 +1,6 @@
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { AdministrativeFeature, AppSnapshot, Badge, CityMark, DayEntry, Journey, JourneyPlace, LocalProfile, PageName, TravelMedia, TripPlan } from './types';
-import { deleteMediaRecord, loadSnapshot, moveLegacyPlanToJourney, recordPlannerJournalVisit, saveItem, saveJourneyAndLinkCityRecords, saveMediaBatch, saveAiPlan as saveAiPlanRecord, saveAiPlanPhoto, publishAiPlan, saveAiPlanWithBookingLedger, upsertAiPlanFromCloud } from './db';
+import { deleteItem, deleteMediaRecord, loadSnapshot, moveLegacyPlanToJourney, recordPlannerJournalVisit, saveItem, saveJourneyAndLinkCityRecords, saveMediaBatch, saveAiPlan as saveAiPlanRecord, saveAiPlanPhoto, publishAiPlan, saveAiPlanWithBookingLedger, upsertAiPlanFromCloud } from './db';
 import type { AiTravelPlan, PlannerPhoto, PlannerPreferences } from './planner-types';
 import { prefetchNationalMap, provinceCodeForCity } from './map-data';
 import { findDueAutoVisits, markAutoVisitsProcessed } from './planner-auto-visit';
@@ -847,6 +847,12 @@ export default function App() {
     await reload();
     scheduleCloudSync();
   }, [reload, scheduleCloudSync]);
+  const deleteAiPlan = useCallback(async (planId: string) => {
+    await deleteItem('aiPlans', planId);
+    markCloudRecordDeleted('aiPlans', planId);
+    await reload();
+    scheduleCloudSync();
+  }, [reload, scheduleCloudSync]);
   const saveAiPhoto = useCallback(async (planId: string, activityId: string, photo: PlannerPhoto) => {
     if (tourMode) {
       requestClientForTour('photo');
@@ -1481,7 +1487,7 @@ export default function App() {
         {/* 保持规划组件挂载，让 AI 请求和小红书解析在浏览其他页面时继续。 */}
         {plannerOpened && <div hidden={page !== 'plan'}>
           <Suspense fallback={<div className="empty-state">{t('正在打开页面…', 'Opening page…')}</div>}>
-            <PlanView visible={page === 'plan'} onReturnToPlanner={() => openPage('plan')} city={selectedCity} marks={effectiveMarks} trips={snapshot.trips} plans={snapshot.plans} onSave={savePlan} onMoveLegacy={movePlan} onCreateJourney={() => openPage('detail')} onError={showError} onNotice={showNotice} aiPlans={snapshot.aiPlans} preferences={snapshot.plannerPreferences[0]} provinceIntent={plannerProvince} onSaveAi={saveAiPlan} onSaveAiPhoto={saveAiPhoto} onPublishAi={publishPlan} onSaveAiWithLedger={saveAiPlanWithLedger} onSavePreferences={savePlannerPreferences} onSaveJournalVisit={saveJournalVisit} onOpenJournalPlace={openJournalPlace} webTourMode={tourMode} onRequireClient={requestClientForTour} cloudUser={cloudUser} targetPlanId={targetPlanId} onOpenAuth={() => openAuthModal('login')} onSyncNow={() => runCloudSync(true)} />
+            <PlanView visible={page === 'plan'} onReturnToPlanner={() => openPage('plan')} city={selectedCity} marks={effectiveMarks} trips={snapshot.trips} plans={snapshot.plans} onSave={savePlan} onMoveLegacy={movePlan} onCreateJourney={() => openPage('detail')} onError={showError} onNotice={showNotice} aiPlans={snapshot.aiPlans} preferences={snapshot.plannerPreferences[0]} provinceIntent={plannerProvince} onSaveAi={saveAiPlan} onDeleteAi={deleteAiPlan} onSaveAiPhoto={saveAiPhoto} onPublishAi={publishPlan} onSaveAiWithLedger={saveAiPlanWithLedger} onSavePreferences={savePlannerPreferences} onSaveJournalVisit={saveJournalVisit} onOpenJournalPlace={openJournalPlace} webTourMode={tourMode} onRequireClient={requestClientForTour} cloudUser={cloudUser} targetPlanId={targetPlanId} onOpenAuth={() => openAuthModal('login')} onSyncNow={() => runCloudSync(true)} />
           </Suspense>
         </div>}
         {/* 保持足迹地图挂载，从其他页面切回地图时秒开无重载。 */}

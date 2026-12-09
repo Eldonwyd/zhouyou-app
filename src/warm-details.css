@@ -1209,6 +1209,14 @@ input, select, textarea { border-radius: 10px; }
   color: var(--warm-green, #387a52);
   font-weight: 600;
 }
+.planner-tool-btn.is-danger {
+  color: color-mix(in srgb, var(--danger, #c44536) 86%, var(--ink));
+}
+.planner-tool-btn.is-danger:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--danger, #c44536) 10%, var(--surface));
+  border-color: color-mix(in srgb, var(--danger, #c44536) 40%, var(--line));
+  color: var(--danger, #c44536);
+}
 .planner-tool-btn:disabled {
   opacity: .5;
   cursor: not-allowed;
@@ -2419,14 +2427,62 @@ input, select, textarea { border-radius: 10px; }
 .planner-plan-list > button.planner-plan-card.active::after { display: none; }
 /* 计划切换条：只展示当前计划卡片，其他计划以紧凑标签切换 */
 .planner-plan-switcher { display: flex; gap: 8px; overflow-x: auto; padding: 2px 4px 10px; margin-bottom: 4px; scrollbar-width: thin; }
-.planner-plan-switcher > button {
-  flex: 0 0 auto; max-width: 240px; display: grid; gap: 2px; text-align: left; cursor: pointer;
-  padding: 8px 14px; border-radius: 12px; border: 1px solid var(--line); background: var(--surface); color: var(--ink);
+.planner-switcher-item {
+  position: relative;
+  flex: 0 0 auto;
+  max-width: 248px;
+  display: flex;
+}
+.planner-plan-switcher > button,
+.planner-switcher-tab {
+  flex: 1 1 auto; min-width: 0; width: 100%; display: grid; gap: 2px; text-align: left; cursor: pointer;
+  padding: 8px 30px 8px 14px; border-radius: 12px; border: 1px solid var(--line); background: var(--surface); color: var(--ink);
   transition: border-color .15s, background .15s, box-shadow .15s;
 }
-.planner-plan-switcher > button:hover:not(:disabled) { border-color: var(--line-strong); box-shadow: var(--elev-card); }
-.planner-plan-switcher > button.active { border-color: var(--warm-green); background: var(--teal-soft); box-shadow: 0 0 0 1px var(--warm-green) inset; }
-.planner-plan-switcher small { font-size: 11px; color: var(--warm-green); font-weight: 600; letter-spacing: .04em; }
+.planner-plan-switcher > button:hover:not(:disabled),
+.planner-switcher-tab:hover:not(:disabled) { border-color: var(--line-strong); box-shadow: var(--elev-card); }
+.planner-plan-switcher > button.active,
+.planner-switcher-tab.active { border-color: var(--warm-green); background: var(--teal-soft); box-shadow: 0 0 0 1px var(--warm-green) inset; }
+.planner-switcher-delete {
+  position: absolute;
+  top: 6px;
+  right: 6px;
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  border: 0;
+  border-radius: 999px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: transparent;
+  color: var(--muted);
+  font-size: 14px;
+  line-height: 1;
+  cursor: pointer;
+  opacity: .5;
+  transition: opacity .15s ease, background-color .15s ease, color .15s ease;
+}
+.planner-switcher-item:hover .planner-switcher-delete,
+.planner-switcher-item.active .planner-switcher-delete,
+.planner-switcher-delete:focus-visible {
+  opacity: .88;
+}
+.planner-switcher-delete:hover:not(:disabled) {
+  opacity: 1;
+  background: color-mix(in srgb, var(--danger, #c44536) 14%, transparent);
+  color: var(--danger, #c44536);
+}
+.planner-switcher-delete:disabled {
+  opacity: .3;
+  cursor: not-allowed;
+}
+@media (hover: none), (max-width: 680px) {
+  .planner-switcher-delete {
+    opacity: .78;
+  }
+}
+.planner-plan-switcher small { font-size: 11px; color: var(--warm-green); font-weight: 600; letter-spacing: .04em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .planner-plan-switcher strong { font-size: 13px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .planner-plan-switcher em { font-style: normal; font-size: 11px; color: var(--muted); }
 .planner-plan-list.single { overflow: visible; }

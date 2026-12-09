@@ -142,6 +142,7 @@ interface PlannerWorkspaceProps extends ComponentProps<typeof FinanceView> {
   preferences: PlannerPreferences | undefined;
   provinceIntent: { name: string; token: number } | null;
   onSaveAi: (plan: AiTravelPlan, expectedVersion: number | null) => Promise<void>;
+  onDeleteAi: (planId: string) => Promise<void>;
   onSaveAiPhoto: (planId: string, activityId: string, photo: PlannerPhoto) => Promise<void>;
   onPublishAi: (plan: AiTravelPlan, initialFinance?: TripPlan) => Promise<AiTravelPlan>;
   onSaveAiWithLedger?: (
@@ -1732,6 +1733,73 @@ export default function PlannerWorkspace(props: PlannerWorkspaceProps) {
       return false;
     }
   }
+  async function deletePlan(plan: AiTravelPlan): Promise<void> {
+    if (busy) return;
+    const confirmText = plan.linkedTripId
+      ? t(
+          `确定删除旅行计划「${plan.content.title}」吗？\n删除后将从本机与云端移除该计划，但已加入手账/足迹的旅行记录和照片不会被删除。`,
+          `Delete travel plan "${plan.content.title}"?\nIt will be removed locally and from cloud sync, while saved journal trips and photos will stay intact.`,
+        )
+      : t(
+          `确定删除旅行计划「${plan.content.title}」吗？\n删除后无法恢复。`,
+          `Delete travel plan "${plan.content.title}"?\nThis cannot be undone.`,
+        );
+    if (!window.confirm(confirmText)) return;
+    try {
+      const remaining = [...props.aiPlans]
+        .filter((item) => item.id !== plan.id)
+        .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+      await props.onDeleteAi(plan.id);
+      if (activePlan?.id === plan.id || activeId === plan.id) {
+        if (remaining.length > 0) {
+          setActiveId(remaining[0].id);
+        } else {
+          setActiveId(null);
+          setCreating(true);
+        }
+        setScopeId(null);
+        setShowHistory(false);
+        setEditing(null);
+      }
+      if (openChatPlanId === plan.id) setOpenChatPlanId(null);
+      setError('');
+      props.onNotice(t(`已删除旅行计划「${plan.content.title}」`, `Deleted travel plan "${plan.content.title}"`));
+    } catch (failure) {
+      report(failure);
+    }
+  }
+  async function deleteHistoryRevision(revision: AiTravelPlan['history'][number]): Promise<void> {
+    if (!activePlan || busy) return;
+    if (
+      !window.confirm(
+        t(
+          `确定删除历史版本 v${revision.version} 吗？删除后无法再恢复到该版本。`,
+          `Delete history version v${revision.version}? You will no longer be able to restore it.`,
+        ),
+      )
+    ) {
+      return;
+    }
+    try {
+      const nextHistory = activePlan.history.filter(
+        (item) => !(item.version === revision.version && item.savedAt === revision.savedAt),
+      );
+      await props.onSaveAi(
+        {
+          ...activePlan,
+          version: activePlan.version + 1,
+          contentVersion: activePlan.contentVersion ?? activePlan.version,
+          updatedAt: new Date().toISOString(),
+          history: nextHistory,
+        },
+        activePlan.version,
+      );
+      setError('');
+      props.onNotice(t(`已删除历史版本 v${revision.version}`, `Deleted history version v${revision.version}`));
+    } catch (failure) {
+      report(failure);
+    }
+  }
   /** 复用现有问答接口，只将回答保存到对应卡片，刷新后仍可阅读。 */
   async function generateActivityGuide(activity: PlannerActivity) {
     if (!activePlan || busy || activity.bookingId) return;
@@ -3126,22 +3194,33 @@ export default function PlannerWorkspace(props: PlannerWorkspaceProps) {
                       const selected = activePlan?.id === plan.id && !creating;
                       const days = plan.content.days;
                       return (
-                        <button
-                          key={plan.id}
-                          type="button"
-                          role="tab"
-                          aria-selected={selected}
-                          className={selected ? 'active' : ''}
-                          disabled={busy}
-                          onClick={() => selectPlan(plan.id)}
-                          title={plan.content.title}
-                        >
-                          <small>{plan.content.cities.map((city) => city.name).join(' → ') || plan.content.request.destination}</small>
-                          <strong>{plan.content.title}</strong>
-                          {days.length > 0 && (
-                            <em>{days[0].date.slice(5).replace('-', '/')} · {days.length}{t('天', 'd')}</em>
-                          )}
-                        </button>
+                        <div key={plan.id} className={`planner-switcher-item${selected ? ' active' : ''}`}>
+                          <button
+                            type="button"
+                            role="tab"
+                            aria-selected={selected}
+                            className={`planner-switcher-tab${selected ? ' active' : ''}`}
+                            disabled={busy}
+                            onClick={() => selectPlan(plan.id)}
+                            title={plan.content.title}
+                          >
+                            <small>{plan.content.cities.map((city) => city.name).join(' → ') || plan.content.request.destination}</small>
+                            <strong>{plan.content.title}</strong>
+                            {days.length > 0 && (
+                              <em>{days[0].date.slice(5).replace('-', '/')} · {days.length}{t('天', 'd')}</em>
+                            )}
+                          </button>
+                          <button
+                            type="button"
+                            className="planner-switcher-delete"
+                            disabled={busy}
+                            aria-label={t(`删除计划 ${plan.content.title}`, `Delete plan ${plan.content.title}`)}
+                            title={t('删除此计划', 'Delete this plan')}
+                            onClick={() => void deletePlan(plan)}
+                          >
+                            ×
+                          </button>
+                        </div>
                       );
                     })}
                   </div>
@@ -3666,6 +3745,16 @@ export default function PlannerWorkspace(props: PlannerWorkspaceProps) {
                       <span className="planner-tool-ic" aria-hidden="true">↺</span>
                       <span>历史撤销</span>
                     </button>
+                    <button
+                      type="button"
+                      className="planner-tool-btn is-danger"
+                      title={t('删除当前旅行计划', 'Delete this travel plan')}
+                      disabled={busy}
+                      onClick={() => void deletePlan(activePlan)}
+                    >
+                      <span className="planner-tool-ic" aria-hidden="true">✕</span>
+                      <span>{t('删除计划', 'Delete')}</span>
+                    </button>
                   </div>
                 </div>
               </section>
@@ -3719,18 +3808,29 @@ export default function PlannerWorkspace(props: PlannerWorkspaceProps) {
                           v{revision.version} · {plannerDisplayText(revision.reason, revision.content)} ·{' '}
                           {new Date(revision.savedAt).toLocaleString('zh-CN')}
                         </span>
-                        <button
-                          className="secondary"
-                          disabled={busy}
-                          onClick={() =>
-                            void commit(
-                              structuredClone(revision.content),
-                              `恢复版本 v${revision.version}`,
-                            )
-                          }
-                        >
-                          恢复这个版本
-                        </button>
+                        <div className="planner-history-actions">
+                          <button
+                            type="button"
+                            className="secondary"
+                            disabled={busy}
+                            onClick={() =>
+                              void commit(
+                                structuredClone(revision.content),
+                                `恢复版本 v${revision.version}`,
+                              )
+                            }
+                          >
+                            恢复这个版本
+                          </button>
+                          <button
+                            type="button"
+                            className="text-button danger"
+                            disabled={busy}
+                            onClick={() => void deleteHistoryRevision(revision)}
+                          >
+                            {t('删除', 'Delete')}
+                          </button>
+                        </div>
                       </div>
                     ))
                   ) : (
