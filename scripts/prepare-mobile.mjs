@@ -332,9 +332,12 @@ public class AppUpdaterPlugin extends Plugin {
             URI uri = new URI(rawUrl);
             if (!"https".equalsIgnoreCase(uri.getScheme())) return false;
             String host = uri.getHost() == null ? "" : uri.getHost().toLowerCase(Locale.US);
+            String path = uri.getPath() == null ? "" : uri.getPath().toLowerCase(Locale.US);
             if ("github.com".equals(host)) {
-                String path = uri.getPath() == null ? "" : uri.getPath().toLowerCase(Locale.US);
                 return path.startsWith("/eldonwyd/zhouyou-app/");
+            }
+            if ("gh-proxy.org".equals(host) || "ghfast.top".equals(host)) {
+                return path.startsWith("/https://github.com/eldonwyd/zhouyou-app/releases/download/");
             }
             return "zhouyou.online".equals(host)
                 || "www.zhouyou.online".equals(host)
@@ -459,13 +462,15 @@ public class AppUpdaterPlugin extends Plugin {
                 long totalBytes = 0;
                 Exception lastErr = null;
 
-                for (String candidateUrl : urls) {
+                for (int idx = 0; idx < urls.size(); idx++) {
                     if (cancelled.get()) break;
+                    String candidateUrl = urls.get(idx);
+                    boolean hasFallback = idx < urls.size() - 1;
                     try {
                         HttpURLConnection conn = (HttpURLConnection) new URL(candidateUrl).openConnection();
                         conn.setInstanceFollowRedirects(true);
-                        conn.setConnectTimeout(15000);
-                        conn.setReadTimeout(30000);
+                        conn.setConnectTimeout(hasFallback ? 8000 : 15000);
+                        conn.setReadTimeout(hasFallback ? 10000 : 30000);
                         conn.setRequestProperty("User-Agent", "ZhouyouMapAndroidUpdater/1.0");
                         activeConn = conn;
 
@@ -476,6 +481,7 @@ public class AppUpdaterPlugin extends Plugin {
                         totalBytes = conn.getContentLengthLong();
                         downloadedBytes = 0;
                         MessageDigest md = MessageDigest.getInstance("SHA-256");
+                        long startedAt = System.currentTimeMillis();
                         long lastEmit = 0;
 
                         try (InputStream in = new BufferedInputStream(conn.getInputStream());
@@ -490,6 +496,12 @@ public class AppUpdaterPlugin extends Plugin {
                                 md.update(buf, 0, len);
                                 downloadedBytes += len;
                                 long now = System.currentTimeMillis();
+                                if (hasFallback && (now - startedAt) >= 6000L && (totalBytes <= 0 || downloadedBytes < totalBytes / 2)) {
+                                    long avgBytesPerSec = (downloadedBytes * 1000L) / Math.max(1L, now - startedAt);
+                                    if (avgBytesPerSec < 80L * 1024L) {
+                                        throw new Exception("当前线路过慢，自动切换备用线路");
+                                    }
+                                }
                                 if (now - lastEmit >= 150) {
                                     lastEmit = now;
                                     int pct = totalBytes > 0 ? (int) Math.min(99, (downloadedBytes * 100L) / totalBytes) : 0;
@@ -500,10 +512,16 @@ public class AppUpdaterPlugin extends Plugin {
                             conn.disconnect();
                             activeConn = null;
                         }
-                        actualSha = bytesToHex(md.digest());
+                        String candidateSha = bytesToHex(md.digest());
+                        if (!finalExpectedSha.equals(candidateSha)) {
+                            deleteRecursive(tmpZip);
+                            throw new Exception("热更新包 SHA-256 校验未通过，已中止应用");
+                        }
+                        actualSha = candidateSha;
                         lastErr = null;
                         break;
                     } catch (Exception e) {
+                        deleteRecursive(tmpZip);
                         if (cancelled.get()) {
                             lastErr = e;
                             break;

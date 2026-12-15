@@ -310,36 +310,57 @@ async function fetchReleasesList(signal?: AbortSignal): Promise<ReleaseEntry[]> 
     `${PAGES_RELEASES_URL}?${bust}`,
     GITHUB_API_RELEASES_URL,
   ];
-  const results = await Promise.allSettled(
-    urls.map(async (url) => {
-      const combined = signal
-        ? AbortSignal.any([signal, AbortSignal.timeout(10000)])
-        : AbortSignal.timeout(10000);
-      const res = await fetch(url, {
-        cache: 'no-store',
-        headers: { Accept: 'application/json' },
-        signal: combined,
-      });
-      if (!res.ok) throw new Error(`HTTP ${res.status}`);
-      const data = await res.json();
-      if (!Array.isArray(data) || data.length === 0) throw new Error('empty');
-      return data as ReleaseEntry[];
-    }),
-  );
-  if (signal?.aborted) throw new DOMException('已取消', 'AbortError');
+  const raceController = new AbortController();
+  const onParentAbort = () => raceController.abort();
+  signal?.addEventListener('abort', onParentAbort, { once: true });
 
-  const merged = new Map<string, ReleaseEntry>();
-  for (const item of results) {
-    if (item.status !== 'fulfilled') continue;
-    for (const rel of item.value) {
-      if (rel?.tag_name && !merged.has(rel.tag_name)) {
-        merged.set(rel.tag_name, rel);
+  try {
+    return await new Promise<ReleaseEntry[]>((resolve, reject) => {
+      let remaining = urls.length;
+      let settled = false;
+      let firstErr: unknown = null;
+
+      for (const url of urls) {
+        const timeoutSignal = AbortSignal.timeout(8000);
+        const combined = signal
+          ? AbortSignal.any([signal, raceController.signal, timeoutSignal])
+          : AbortSignal.any([raceController.signal, timeoutSignal]);
+
+        void fetch(url, {
+          cache: 'no-store',
+          headers: { Accept: 'application/json' },
+          signal: combined,
+        })
+          .then(async (res) => {
+            if (!res.ok) throw new Error(`HTTP ${res.status}`);
+            const data = await res.json();
+            if (!Array.isArray(data) || data.length === 0) throw new Error('empty');
+            return data as ReleaseEntry[];
+          })
+          .then((list) => {
+            if (settled) return;
+            settled = true;
+            raceController.abort();
+            resolve(list);
+          })
+          .catch((err) => {
+            if (settled) return;
+            if (!firstErr) firstErr = err;
+            remaining -= 1;
+            if (remaining <= 0) {
+              settled = true;
+              if (signal?.aborted) {
+                reject(new DOMException('已取消', 'AbortError'));
+              } else {
+                reject(firstErr instanceof Error ? firstErr : new Error('暂时无法连接更新服务器，请检查网络后重试'));
+              }
+            }
+          });
       }
-    }
+    });
+  } finally {
+    signal?.removeEventListener('abort', onParentAbort);
   }
-  if (merged.size > 0) return [...merged.values()];
-  const firstErr = results.find((r): r is PromiseRejectedResult => r.status === 'rejected')?.reason;
-  throw firstErr instanceof Error ? firstErr : new Error('暂时无法连接更新服务器，请检查网络后重试');
 }
 
 function sliceCodePoints(text: string, max: number): string {
@@ -450,52 +471,103 @@ async function fetchHotUpdateManifest(
   const manifestAsset = assets.find((a) => a.name === 'hot-update-manifest.json');
   if (!manifestAsset) return null;
 
-  const urls = [
-    buildEdgeDownloadUrl(latest.tag_name, manifestAsset.name),
-    manifestAsset.browser_download_url,
-  ].filter(Boolean);
+  const edgeUrl = buildEdgeDownloadUrl(latest.tag_name, manifestAsset.name);
+  const directUrl = manifestAsset.browser_download_url || '';
+  const mirrorUrls = buildMirrorDownloadUrls(directUrl);
 
-  for (const url of urls) {
+  const parseManifest = (manifest: RemoteHotManifest) => {
+    const zipAsset = assets.find(
+      (a) => (manifest.bundleFile && a.name === manifest.bundleFile) || /-hot-update\.zip$/i.test(a.name),
+    );
+    return zipAsset && manifest.bundleSha256 ? { manifest, zipAsset } : null;
+  };
+
+  const tryFetchJson = async (url: string, timeoutMs: number) => {
+    const combined = signal
+      ? AbortSignal.any([signal, AbortSignal.timeout(timeoutMs)])
+      : AbortSignal.timeout(timeoutMs);
+    const res = await fetch(url, {
+      cache: 'no-store',
+      headers: { Accept: 'application/json' },
+      signal: combined,
+    });
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    const parsed = parseManifest((await res.json()) as RemoteHotManifest);
+    if (!parsed) throw new Error('invalid-manifest');
+    return parsed;
+  };
+
+  // 1. 优先尝试官方边缘源（3.5 秒短超时，不卡顿）
+  if (edgeUrl) {
     try {
-      const combined = signal
-        ? AbortSignal.any([signal, AbortSignal.timeout(8000)])
-        : AbortSignal.timeout(8000);
-      const res = await fetch(url, {
-        cache: 'no-store',
-        headers: { Accept: 'application/json' },
-        signal: combined,
-      });
-      if (!res.ok) continue;
-      const manifest = (await res.json()) as RemoteHotManifest;
-      const zipAsset = assets.find(
-        (a) => (manifest.bundleFile && a.name === manifest.bundleFile) || /-hot-update\.zip$/i.test(a.name),
-      );
-      if (zipAsset && manifest.bundleSha256) {
-        return { manifest, zipAsset };
-      }
+      return await tryFetchJson(edgeUrl, 3500);
     } catch {
-      /* 尝试下一个清单地址或原生兜底 */
+      if (signal?.aborted) return null;
     }
   }
 
-  // Android 原生兜底：绕过 WebView 潜在的 CORS/代理限制直接通过原生 HTTP 读取热更新清单
+  // 2. 官方边缘源较慢或失败时，并发竞速国内加速镜像与 GitHub 直链
+  const fallbackUrls = [...mirrorUrls, directUrl].filter(Boolean);
+  if (fallbackUrls.length > 0) {
+    const raceController = new AbortController();
+    const onParentAbort = () => raceController.abort();
+    signal?.addEventListener('abort', onParentAbort, { once: true });
+    try {
+      const winner = await new Promise<{ manifest: RemoteHotManifest; zipAsset: ReleaseAsset } | null>((resolve) => {
+        let remaining = fallbackUrls.length;
+        let settled = false;
+        for (const url of fallbackUrls) {
+          const timeoutSignal = AbortSignal.timeout(6000);
+          const combined = signal
+            ? AbortSignal.any([signal, raceController.signal, timeoutSignal])
+            : AbortSignal.any([raceController.signal, timeoutSignal]);
+          void fetch(url, {
+            cache: 'no-store',
+            headers: { Accept: 'application/json' },
+            signal: combined,
+          })
+            .then(async (res) => {
+              if (!res.ok) throw new Error(`HTTP ${res.status}`);
+              const parsed = parseManifest((await res.json()) as RemoteHotManifest);
+              if (!parsed) throw new Error('invalid-manifest');
+              return parsed;
+            })
+            .then((result) => {
+              if (settled) return;
+              settled = true;
+              raceController.abort();
+              resolve(result);
+            })
+            .catch(() => {
+              if (settled) return;
+              remaining -= 1;
+              if (remaining <= 0) {
+                settled = true;
+                resolve(null);
+              }
+            });
+        }
+      });
+      if (winner) return winner;
+    } finally {
+      signal?.removeEventListener('abort', onParentAbort);
+    }
+  }
+
+  // 3. Android 原生兜底：绕过 WebView 潜在的 CORS/代理限制直接通过原生 HTTP 读取热更新清单
+  const nativeUrls = [edgeUrl, ...mirrorUrls, directUrl].filter(Boolean);
   if (!signal?.aborted && Capacitor.isNativePlatform() && Capacitor.isPluginAvailable('NativeAiBridge')) {
-    for (const url of urls) {
+    for (const url of nativeUrls) {
       try {
         const res = await NativeAiBridgeForBrowser.httpRequest({
           url,
           method: 'GET',
           headers: { Accept: 'application/json' },
-          timeoutMs: 10000,
+          timeoutMs: 6000,
         });
         if (res.status < 200 || res.status >= 300 || !res.body) continue;
-        const manifest = JSON.parse(res.body) as RemoteHotManifest;
-        const zipAsset = assets.find(
-          (a) => (manifest.bundleFile && a.name === manifest.bundleFile) || /-hot-update\.zip$/i.test(a.name),
-        );
-        if (zipAsset && manifest.bundleSha256) {
-          return { manifest, zipAsset };
-        }
+        const parsed = parseManifest(JSON.parse(res.body) as RemoteHotManifest);
+        if (parsed) return parsed;
       } catch {
         /* 继续尝试下一个地址 */
       }

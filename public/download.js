@@ -499,10 +499,48 @@
     'ios-ipa': './install/ios',
   };
 
+  let activeDownloadMirror = 'default';
+  const mirrorBtns = document.querySelectorAll('[data-dl-mirror]');
+
+  function applyMirrorToUrl(rawUrl) {
+    if (!rawUrl || activeDownloadMirror === 'default') return rawUrl;
+    if (/^\.\/(?:install\/|api\/download\b)/i.test(rawUrl)) {
+      const sep = rawUrl.includes('?') ? '&' : '?';
+      return `${rawUrl}${sep}mirror=${encodeURIComponent(activeDownloadMirror)}`;
+    }
+    if (/^https:\/\/github\.com\//i.test(rawUrl)) {
+      return activeDownloadMirror === 'ghfast'
+        ? `https://ghfast.top/${rawUrl}`
+        : `https://gh-proxy.org/${rawUrl}`;
+    }
+    return rawUrl;
+  }
+
+  function setLinkDownloadUrl(el, baseUrl) {
+    if (!el || !baseUrl) return;
+    el.dataset.baseDownloadUrl = baseUrl;
+    el.href = applyMirrorToUrl(baseUrl);
+  }
+
+  function refreshAllDownloadMirrorLinks() {
+    document.querySelectorAll('a[data-base-download-url]').forEach((el) => {
+      const baseUrl = el.dataset.baseDownloadUrl;
+      if (baseUrl) el.href = applyMirrorToUrl(baseUrl);
+    });
+  }
+
+  mirrorBtns.forEach((btn) => {
+    btn.addEventListener('click', () => {
+      activeDownloadMirror = btn.getAttribute('data-dl-mirror') || 'default';
+      mirrorBtns.forEach((b) => b.classList.toggle('is-active', b === btn));
+      refreshAllDownloadMirrorLinks();
+    });
+  });
+
   if (useEdgeProxy) {
     for (const [assetKey, route] of Object.entries(INSTALL_ROUTE_BY_ASSET)) {
       const link = document.querySelector(`a[data-asset="${assetKey}"]`);
-      if (link) link.href = route;
+      if (link) setLinkDownloadUrl(link, route);
     }
   }
 
@@ -534,7 +572,7 @@
   if (heroPrimaryLabel) heroPrimaryLabel.textContent = heroSpec.label;
   if (heroPrimaryBtn) {
     if (heroSpec.asset && useEdgeProxy && INSTALL_ROUTE_BY_ASSET[heroSpec.asset]) {
-      heroPrimaryBtn.href = INSTALL_ROUTE_BY_ASSET[heroSpec.asset];
+      setLinkDownloadUrl(heroPrimaryBtn, INSTALL_ROUTE_BY_ASSET[heroSpec.asset]);
       heroPrimaryBtn.dataset.heroAsset = heroSpec.asset;
     } else {
       heroPrimaryBtn.href = heroSpec.fallback;
@@ -597,12 +635,12 @@
       const dlUrl = buildAssetDownloadUrl(release, found);
       const link = document.querySelector(`a[data-asset="${key}"]`);
       if (link) {
-        link.href = dlUrl;
+        setLinkDownloadUrl(link, dlUrl);
         const meta = link.querySelector('.dl-meta');
         if (meta && found.size) meta.textContent = `${(found.size / (1024 * 1024)).toFixed(1)} MB`;
       }
       if (heroPrimaryBtn && heroPrimaryBtn.dataset.heroAsset === key) {
-        heroPrimaryBtn.href = dlUrl;
+        setLinkDownloadUrl(heroPrimaryBtn, dlUrl);
       }
     }
   }

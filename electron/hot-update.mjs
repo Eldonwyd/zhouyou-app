@@ -28,6 +28,9 @@ export function compareSemver(a, b) {
   return va.pre.localeCompare(vb.pre);
 }
 
+const TRUSTED_MIRROR_HOSTS = new Set(['gh-proxy.org', 'ghfast.top']);
+const ALLOWED_REPO_RELEASE_PREFIX = '/eldonwyd/zhouyou-app/releases/download/';
+
 export function isTrustedUpdateUrl(rawUrl) {
   try {
     const u = new URL(String(rawUrl || ''));
@@ -35,6 +38,10 @@ export function isTrustedUpdateUrl(rawUrl) {
     const host = u.hostname.toLowerCase();
     if (host === 'github.com') return u.pathname.toLowerCase().startsWith('/eldonwyd/zhouyou-app/');
     if (host === 'zhouyou.online' || host === 'www.zhouyou.online') return true;
+    if (TRUSTED_MIRROR_HOSTS.has(host)) {
+      const normalizedPath = decodeURIComponent(u.pathname).toLowerCase();
+      return normalizedPath.startsWith(`/https://github.com${ALLOWED_REPO_RELEASE_PREFIX}`);
+    }
     return (
       host === 'objects.githubusercontent.com' ||
       host === 'release-assets.githubusercontent.com' ||
@@ -179,28 +186,65 @@ function sanitizeFileName(raw, fallback = 'zhouyou-update.bin') {
   return base || fallback;
 }
 
-async function downloadSingleUrlToFile({ url, destPath, signal, onProgress, fetchImpl = fetch }) {
-  const res = await fetchImpl(url, {
-    redirect: 'follow',
-    signal,
-    headers: { 'User-Agent': 'ZhouyouMapDesktopUpdater/1.0' },
-  });
-  if (!res.ok || !res.body) {
-    throw new Error(`下载失败（HTTP ${res.status}）`);
-  }
+async function downloadSingleUrlToFile({
+  url,
+  destPath,
+  signal,
+  onProgress,
+  fetchImpl = fetch,
+  hasFallback = false,
+  connectTimeoutMs = hasFallback ? 8000 : 20000,
+  stallTimeoutMs = hasFallback ? 10000 : 25000,
+  slowCheckDelayMs = 6000,
+  minBytesPerSec = 80 * 1024,
+}) {
+  const attemptController = new AbortController();
+  const onParentAbort = () => attemptController.abort(signal?.reason);
+  signal?.addEventListener('abort', onParentAbort, { once: true });
 
-  const totalBytes = Number.parseInt(res.headers.get('content-length') || '0', 10) || 0;
-  let receivedBytes = 0;
-  let lastEmitAt = 0;
-  const hash = createHash('sha256');
-  await mkdir(path.dirname(destPath), { recursive: true });
-  const fileStream = createWriteStream(destPath);
-  const reader = res.body.getReader();
+  let abortReason = '';
+  let connectTimer = setTimeout(() => {
+    abortReason = '连接更新服务器超时';
+    attemptController.abort();
+  }, connectTimeoutMs);
 
+  let stallTimer = null;
+  const resetStallTimer = () => {
+    if (stallTimer) clearTimeout(stallTimer);
+    stallTimer = setTimeout(() => {
+      abortReason = '下载连接长时间无响应';
+      attemptController.abort();
+    }, stallTimeoutMs);
+  };
+
+  let fileStream = null;
   try {
+    const res = await fetchImpl(url, {
+      redirect: 'follow',
+      signal: attemptController.signal,
+      headers: { 'User-Agent': 'ZhouyouMapDesktopUpdater/1.0' },
+    });
+    clearTimeout(connectTimer);
+    connectTimer = null;
+
+    if (!res.ok || !res.body) {
+      throw new Error(`下载失败（HTTP ${res.status}）`);
+    }
+
+    const totalBytes = Number.parseInt(res.headers.get('content-length') || '0', 10) || 0;
+    let receivedBytes = 0;
+    let lastEmitAt = 0;
+    const startedAt = Date.now();
+    const hash = createHash('sha256');
+    await mkdir(path.dirname(destPath), { recursive: true });
+    fileStream = createWriteStream(destPath);
+    const reader = res.body.getReader();
+    resetStallTimer();
+
     while (true) {
       const { done, value } = await reader.read();
       if (done) break;
+      resetStallTimer();
       const chunk = Buffer.from(value);
       hash.update(chunk);
       receivedBytes += chunk.length;
@@ -211,11 +255,29 @@ async function downloadSingleUrlToFile({ url, destPath, signal, onProgress, fetc
         });
       }
       const now = Date.now();
+      // 若当前线路持续低速且仍有备用线路，主动熔断切换以避开拥堵节点
+      if (
+        hasFallback &&
+        minBytesPerSec > 0 &&
+        now - startedAt >= slowCheckDelayMs &&
+        (totalBytes <= 0 || receivedBytes < totalBytes * 0.5)
+      ) {
+        const avgBytesPerSec = (receivedBytes * 1000) / Math.max(1, now - startedAt);
+        if (avgBytesPerSec < minBytesPerSec) {
+          abortReason = `当前线路下载过慢（${Math.round(avgBytesPerSec / 1024)} KB/s），自动切换备用线路`;
+          attemptController.abort();
+          throw new Error(abortReason);
+        }
+      }
       if (onProgress && (now - lastEmitAt >= 120 || (totalBytes > 0 && receivedBytes >= totalBytes))) {
         lastEmitAt = now;
         const percent = totalBytes > 0 ? Math.min(99, Math.round((receivedBytes / totalBytes) * 100)) : 0;
         onProgress({ state: 'downloading', percent, receivedBytes, totalBytes });
       }
+    }
+    if (stallTimer) {
+      clearTimeout(stallTimer);
+      stallTimer = null;
     }
     await new Promise((resolve, reject) => {
       fileStream.end((err) => (err ? reject(err) : resolve()));
@@ -226,23 +288,59 @@ async function downloadSingleUrlToFile({ url, destPath, signal, onProgress, fetc
       totalBytes: totalBytes || receivedBytes,
     };
   } catch (error) {
-    fileStream.destroy();
+    if (fileStream) fileStream.destroy();
     await rm(destPath, { force: true }).catch(() => {});
+    if (signal?.aborted) throw error;
+    if (abortReason) throw new Error(abortReason);
     throw error;
+  } finally {
+    if (connectTimer) clearTimeout(connectTimer);
+    if (stallTimer) clearTimeout(stallTimer);
+    signal?.removeEventListener('abort', onParentAbort);
   }
 }
 
-export async function downloadWithFallback({ urls, destPath, signal, onProgress, fetchImpl = fetch }) {
+export async function downloadWithFallback({
+  urls,
+  destPath,
+  signal,
+  onProgress,
+  fetchImpl = fetch,
+  expectedSha256 = '',
+  connectTimeoutMs,
+  stallTimeoutMs,
+  slowCheckDelayMs,
+  minBytesPerSec,
+}) {
   const validUrls = [...new Set((urls || []).filter((u) => typeof u === 'string' && u.trim()))];
   if (!validUrls.length) throw new Error('没有可用的更新包下载地址');
+  const expected = String(expectedSha256 || '').trim().toLowerCase();
 
   let lastError = null;
-  for (const url of validUrls) {
+  for (let i = 0; i < validUrls.length; i += 1) {
+    const url = validUrls[i];
+    const hasFallback = i < validUrls.length - 1;
     if (signal?.aborted) throw new DOMException('已取消下载', 'AbortError');
     try {
-      return await downloadSingleUrlToFile({ url, destPath, signal, onProgress, fetchImpl });
+      const result = await downloadSingleUrlToFile({
+        url,
+        destPath,
+        signal,
+        onProgress,
+        fetchImpl,
+        hasFallback,
+        ...(connectTimeoutMs != null ? { connectTimeoutMs } : {}),
+        ...(stallTimeoutMs != null ? { stallTimeoutMs } : {}),
+        ...(slowCheckDelayMs != null ? { slowCheckDelayMs } : {}),
+        ...(minBytesPerSec != null ? { minBytesPerSec } : {}),
+      });
+      if (expected && result.sha256 !== expected) {
+        await rm(destPath, { force: true }).catch(() => {});
+        throw new Error('热更新包 SHA-256 校验未通过，文件可能损坏，已自动中止。');
+      }
+      return result;
     } catch (error) {
-      if (error?.name === 'AbortError' || signal?.aborted) throw error;
+      if (signal?.aborted) throw error;
       lastError = error;
     }
   }
@@ -287,7 +385,14 @@ export async function applyHotUpdate({
   const targetDir = path.join(hotRoot, dirName);
 
   try {
-    const dl = await downloadWithFallback({ urls, destPath: zipPath, signal, onProgress, fetchImpl });
+    const dl = await downloadWithFallback({
+      urls,
+      destPath: zipPath,
+      signal,
+      onProgress,
+      fetchImpl,
+      expectedSha256: expected,
+    });
     if (dl.sha256 !== expected) {
       throw new Error('热更新包 SHA-256 校验未通过，文件可能损坏，已自动中止。');
     }

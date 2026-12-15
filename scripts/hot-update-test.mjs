@@ -143,13 +143,42 @@ try {
   assert.equal(fullRes.verified, true);
   assert.equal(fullRes.sha256, fakeSha);
 
-  // 7. 验证 URL 白名单
+  // 7. 验证 URL 白名单（含严格路径校验的国内加速镜像）
   assert.equal(isTrustedUpdateUrl('https://zhouyou.online/api/download?tag=desktop-v1.0.28&file=a.zip'), true);
   assert.equal(isTrustedUpdateUrl('https://github.com/Eldonwyd/zhouyou-app/releases/download/desktop-v1.0.28/a.exe'), true);
+  assert.equal(
+    isTrustedUpdateUrl('https://gh-proxy.org/https://github.com/Eldonwyd/zhouyou-app/releases/download/desktop-v1.0.28/a.zip'),
+    true,
+  );
+  assert.equal(
+    isTrustedUpdateUrl('https://ghfast.top/https://github.com/Eldonwyd/zhouyou-app/releases/download/mobile-v1.0.28/a.zip'),
+    true,
+  );
+  assert.equal(
+    isTrustedUpdateUrl('https://gh-proxy.org/https://github.com/evil/other-repo/releases/download/v1/a.zip'),
+    false,
+  );
   assert.equal(isTrustedUpdateUrl('https://evil.example.com/a.exe'), false);
   assert.equal(isTrustedUpdateUrl('http://zhouyou.online/a.exe'), false);
 
-  process.stdout.write('hot-update-test passed (7/7 assertions).\n');
+  // 8. 验证首源损坏（SHA-256 不匹配）时自动切换至备用镜像源成功
+  const badPrimaryUrl = 'https://zhouyou.online/api/download?tag=desktop-v9.9.10&file=bad.zip';
+  const goodMirrorUrl = 'https://gh-proxy.org/https://github.com/Eldonwyd/zhouyou-app/releases/download/desktop-v9.9.10/good.zip';
+  const fallbackRes = await applyHotUpdate({
+    userDataDir,
+    urls: [badPrimaryUrl, goodMirrorUrl],
+    version: '9.9.10',
+    nativeCompat: manifest.nativeCompat,
+    expectedSha256: manifest.bundleSha256,
+    fetchImpl: makeMockFetch({
+      [badPrimaryUrl]: Buffer.from('corrupted-mirror-html'),
+      [goodMirrorUrl]: zipBuf,
+    }),
+  });
+  assert.equal(fallbackRes.ok, true);
+  assert.equal(fallbackRes.version, '9.9.10');
+
+  process.stdout.write('hot-update-test passed (8/8 assertions).\n');
 } finally {
   await rm(tmpRoot, { recursive: true, force: true }).catch(() => {});
 }

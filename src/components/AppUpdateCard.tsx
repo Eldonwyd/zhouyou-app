@@ -315,6 +315,16 @@ export default function AppUpdateCard({
             {t('浏览器下载', 'Download in Browser')}
           </a>
         )}
+        {(hasUpdate || errorText) && info?.fallbackDownloadUrls?.[0] && (
+          <a
+            className="text-button"
+            href={info.fallbackDownloadUrls[0]}
+            target="_blank"
+            rel="noopener noreferrer"
+          >
+            {t('国内加速线路', 'CN Mirror')}
+          </a>
+        )}
       </div>
     </section>
   );
