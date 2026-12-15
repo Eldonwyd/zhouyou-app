@@ -2422,6 +2422,34 @@ input, select, textarea { border-radius: 10px; }
 .memory-upload { max-width: 750px; margin: 0 auto 16px; text-align: center; }
 .memory-upload .upload-failures { text-align: left; }
 .planner-sources a { color: var(--link); }
+.planner-plan-list.single { position: relative; }
+.planner-plan-list.single .planner-plan-cities { padding-right: 72px; }
+.planner-card-delete-slot {
+  position: absolute;
+  top: 18px;
+  right: 16px;
+  z-index: 2;
+}
+.planner-card-delete {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 4px 10px;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  background: var(--surface);
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.2;
+  cursor: pointer;
+  transition: border-color .15s ease, background-color .15s ease, color .15s ease;
+}
+.planner-card-delete:hover:not(:disabled),
+.planner-card-delete:focus-visible {
+  border-color: color-mix(in srgb, var(--danger, #c44536) 45%, transparent);
+  background: color-mix(in srgb, var(--danger, #c44536) 10%, var(--surface));
+  color: var(--danger, #c44536);
+}
 .planner-plan-list > button.planner-plan-card { border-radius: 18px; border-left-width: 1px; box-shadow: var(--elev-card); }
 .planner-plan-list > button.planner-plan-card.active { background: var(--surface); box-shadow: 0 0 0 2px var(--app-sage), var(--elev-card); }
 .planner-plan-list > button.planner-plan-card.active::after { display: none; }

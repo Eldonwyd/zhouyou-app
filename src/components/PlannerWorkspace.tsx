@@ -3234,6 +3234,19 @@ export default function PlannerWorkspace(props: PlannerWorkspaceProps) {
                       active
                       onSelect={() => selectPlan(activePlan.id)}
                     />
+                    <div className="planner-card-delete-slot">
+                      <button
+                        type="button"
+                        className="planner-card-delete"
+                        disabled={busy}
+                        aria-label={t(`删除计划 ${activePlan.content.title}`, `Delete plan ${activePlan.content.title}`)}
+                        title={t('删除此计划', 'Delete this plan')}
+                        onClick={() => void deletePlan(activePlan)}
+                      >
+                        <span aria-hidden="true">×</span>
+                        <span>{t('删除', 'Delete')}</span>
+                      </button>
+                    </div>
                   </div>
                 )}
               </>
