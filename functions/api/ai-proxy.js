@@ -1,10 +1,13 @@
 /**
- * 无状态、严格白名单的 AI 边缘转发代理（Cloudflare Pages Function）。
- * 用途：帮助手机/桌面 PWA 网页版绕过浏览器 CORS 限制，直接调用官方订阅 OAuth、额度查询与模型推理接口。
+ * 无状态、安全受控的 AI 边缘转发代理（Cloudflare Pages Function）。
+ * 用途：帮助手机/桌面 PWA 网页版绕过浏览器 CORS 限制，调用官方订阅 OAuth、额度查询、模型推理接口，
+ * 以及用户自定义第三方 OpenAI / Anthropic 兼容 AI 接口。
  * 安全约束：
- * - 仅允许 HTTPS 且目标 Host 必须在官方白名单内，杜绝 SSRF 与开放代理滥用；
- * - 仅允许来自本项目域名（zhouyou.online / eldonwyd.github.io / pages.dev / localhost）的跨域请求；
- * - 完全无状态，不记录日志、不缓存、不保存用户的任何 Token 或对话内容。
+ * - 官方白名单 Host 允许常规 GET/POST 转发；
+ * - 自定义第三方 AI 接口仅允许来自本项目域名的请求，且必须满足：标准 HTTPS、公网域名（禁止内网/本地/IP）、
+ *   标准 AI API 路径（/chat/completions、/completions、/responses、/messages、/embeddings、/models）、
+ *   携带鉴权头（Authorization / x-api-key）且禁止自动跟随重定向，杜绝 SSRF 与开放代理滥用；
+ * - 完全无状态，不记录日志、不缓存、不保存用户的任何 Token、自定义域名或对话内容。
  */
 
 import { trackDailyMetric } from '../../cloud-lib/admin-telemetry.js';
@@ -115,6 +118,49 @@ export async function onRequestGet(context) {
   });
 }
 
+const BLOCKED_HOST_SUFFIXES = ['.localhost', '.local', '.internal', '.lan', '.arpa', '.home', '.corp', '.intranet'];
+const IPV4_REGEX = /^(?:\d{1,3}\.){3}\d{1,3}$/;
+const CUSTOM_AI_POST_PATH_REGEX = /\/(?:chat\/completions|completions|responses|messages|embeddings)\/?$/i;
+const CUSTOM_AI_GET_PATH_REGEX = /\/models\/?$/i;
+
+export function isPublicAiHostname(hostname) {
+  const host = String(hostname || '').trim().toLowerCase().replace(/\.$/, '');
+  if (!host || host.length > 253) return false;
+  if (!host.includes('.')) return false;
+  if (host === 'localhost') return false;
+  if (host.includes(':') || host.startsWith('[') || IPV4_REGEX.test(host)) return false;
+  if (BLOCKED_HOST_SUFFIXES.some((suffix) => host.endsWith(suffix))) return false;
+  if (!/^[a-z0-9.-]+$/.test(host)) return false;
+  const labels = host.split('.');
+  if (labels.some((label) => !label || label.startsWith('-') || label.endsWith('-'))) return false;
+  const tld = labels[labels.length - 1];
+  if (tld.length < 2 || /^\d+$/.test(tld)) return false;
+  return true;
+}
+
+export function isAllowedCustomAiPath(pathname, method) {
+  const path = String(pathname || '');
+  if (method === 'POST') return CUSTOM_AI_POST_PATH_REGEX.test(path);
+  if (method === 'GET') return CUSTOM_AI_GET_PATH_REGEX.test(path);
+  return false;
+}
+
+function hasTrustedAppOrigin(request) {
+  const origin = request.headers.get('Origin') || '';
+  if (origin) return Boolean(resolveAllowedOrigin(request));
+  const referer = request.headers.get('Referer') || '';
+  if (referer) {
+    try {
+      const refOrigin = new URL(referer).origin;
+      const fakeReq = { headers: new Headers({ Origin: refOrigin }) };
+      return Boolean(resolveAllowedOrigin(fakeReq));
+    } catch {
+      return false;
+    }
+  }
+  return request.headers.get('Sec-Fetch-Site') === 'same-origin';
+}
+
 export async function onRequestPost(context) {
   const { request } = context;
   const origin = request.headers.get('Origin') || '';
@@ -142,12 +188,12 @@ export async function onRequestPost(context) {
     return jsonResponse(request, 400, { error: 'Malformed target URL' });
   }
 
-  if (parsedUrl.protocol !== 'https:' || parsedUrl.port) {
+  if (parsedUrl.protocol !== 'https:' || parsedUrl.port || parsedUrl.username || parsedUrl.password) {
     return jsonResponse(request, 403, { error: 'Only standard HTTPS targets are allowed' });
   }
-  if (!ALLOWED_HOSTS.has(parsedUrl.hostname.toLowerCase())) {
-    return jsonResponse(request, 403, { error: `Host not in allowlist: ${parsedUrl.hostname}` });
-  }
+
+  const targetHost = parsedUrl.hostname.toLowerCase();
+  const isAllowlistedHost = ALLOWED_HOSTS.has(targetHost);
 
   const forwardHeaders = new Headers();
   if (payload?.headers && typeof payload.headers === 'object') {
@@ -162,24 +208,39 @@ export async function onRequestPost(context) {
     forwardHeaders.set('User-Agent', 'Zhouyou-Map/1.0');
   }
 
+  if (!isAllowlistedHost) {
+    if (!hasTrustedAppOrigin(request)) {
+      return jsonResponse(request, 403, { error: 'Custom AI proxy requires trusted app origin' });
+    }
+    if (!isPublicAiHostname(targetHost)) {
+      return jsonResponse(request, 403, { error: `Host not allowed for custom AI proxy: ${parsedUrl.hostname}` });
+    }
+    if (!isAllowedCustomAiPath(parsedUrl.pathname, method)) {
+      return jsonResponse(request, 403, { error: `Path not allowed for custom AI proxy: ${parsedUrl.pathname}` });
+    }
+    if (!forwardHeaders.has('authorization') && !forwardHeaders.has('x-api-key')) {
+      return jsonResponse(request, 403, { error: 'Custom AI proxy requires Authorization or x-api-key header' });
+    }
+  }
+
   const body = method === 'POST' && typeof payload?.body === 'string' ? payload.body : undefined;
   const timeoutMs = Math.min(120_000, Math.max(5_000, Number(payload?.timeoutMs) || 90_000));
 
   const startedAt = Date.now();
-  const targetHost = parsedUrl.hostname.toLowerCase();
+  const metricHost = isAllowlistedHost ? targetHost : 'custom-ai';
   try {
     const upstream = await fetch(parsedUrl.toString(), {
       method,
       headers: forwardHeaders,
       body,
-      redirect: 'follow',
+      redirect: isAllowlistedHost ? 'follow' : 'manual',
       signal: AbortSignal.timeout(timeoutMs),
     });
     const responseBody = await upstream.text();
     const contentType = upstream.headers.get('content-type') || '';
     const latencyMs = Date.now() - startedAt;
     const statusBucket = upstream.ok ? '2xx' : upstream.status === 429 ? '429' : upstream.status >= 500 ? '5xx' : '4xx';
-    trackDailyMetric(context, 'ai_proxy_host', targetHost, 1, latencyMs);
+    trackDailyMetric(context, 'ai_proxy_host', metricHost, 1, latencyMs);
     trackDailyMetric(context, 'ai_proxy_status', statusBucket, 1, 0);
     return jsonResponse(request, 200, {
       status: upstream.status,
@@ -188,7 +249,7 @@ export async function onRequestPost(context) {
     });
   } catch (err) {
     const latencyMs = Date.now() - startedAt;
-    trackDailyMetric(context, 'ai_proxy_host', targetHost, 1, latencyMs);
+    trackDailyMetric(context, 'ai_proxy_host', metricHost, 1, latencyMs);
     trackDailyMetric(context, 'ai_proxy_status', 'network_error', 1, 0);
     const message = err instanceof Error ? err.message : 'Upstream fetch failed';
     return jsonResponse(request, 502, { error: message });

@@ -144,10 +144,44 @@ function resolveAiProxyEndpoint(): string {
   return 'https://zhouyou.online/api/ai-proxy';
 }
 
+const CUSTOM_AI_BLOCKED_SUFFIXES = ['.localhost', '.local', '.internal', '.lan', '.arpa', '.home', '.corp', '.intranet'];
+const CUSTOM_AI_IPV4_RE = /^(?:\d{1,3}\.){3}\d{1,3}$/;
+const CUSTOM_AI_POST_PATH_RE = /\/(?:chat\/completions|completions|responses|messages|embeddings)\/?$/i;
+const CUSTOM_AI_GET_PATH_RE = /\/models\/?$/i;
+
 function shouldUseEdgeProxy(rawUrl: string): boolean {
   try {
     const parsed = new URL(rawUrl);
     return parsed.protocol === 'https:' && !parsed.port && PROXY_ALLOWED_HOSTS.has(parsed.hostname.toLowerCase());
+  } catch {
+    return false;
+  }
+}
+
+function shouldUseCustomAiEdgeProxy(
+  rawUrl: string,
+  method = 'GET',
+  headers?: Record<string, string>,
+): boolean {
+  try {
+    const parsed = new URL(rawUrl);
+    if (parsed.protocol !== 'https:' || parsed.port || parsed.username || parsed.password) return false;
+    const host = parsed.hostname.toLowerCase().replace(/\.$/, '');
+    if (!host || !host.includes('.') || host === 'localhost') return false;
+    if (host.includes(':') || host.startsWith('[') || CUSTOM_AI_IPV4_RE.test(host)) return false;
+    if (CUSTOM_AI_BLOCKED_SUFFIXES.some((suffix) => host.endsWith(suffix))) return false;
+    const upperMethod = method.toUpperCase();
+    const pathOk = upperMethod === 'POST'
+      ? CUSTOM_AI_POST_PATH_RE.test(parsed.pathname)
+      : upperMethod === 'GET'
+        ? CUSTOM_AI_GET_PATH_RE.test(parsed.pathname)
+        : false;
+    if (!pathOk) return false;
+    if (!headers) return false;
+    return Object.keys(headers).some((k) => {
+      const lower = k.toLowerCase();
+      return (lower === 'authorization' || lower === 'x-api-key') && Boolean(headers[k]?.trim());
+    });
   } catch {
     return false;
   }
@@ -231,7 +265,9 @@ async function transportHttpRequest(options: {
     const { signal, ...nativeOpts } = options;
     return raceWithAbort(bridge.httpRequest(nativeOpts), timeoutMs, signal);
   }
-  if (shouldUseEdgeProxy(options.url)) {
+  const useAllowlistedProxy = shouldUseEdgeProxy(options.url);
+  const useCustomAiProxy = !useAllowlistedProxy && shouldUseCustomAiEdgeProxy(options.url, options.method, options.headers);
+  if (useAllowlistedProxy || useCustomAiProxy) {
     const { signal, cleanup } = createAbortTimeout(timeoutMs + 5000, options.signal);
     try {
       const proxyRes = await fetch(resolveAiProxyEndpoint(), {
@@ -261,6 +297,11 @@ async function transportHttpRequest(options: {
         body: typeof parsed?.body === 'string' ? parsed.body : '',
         headers: parsed?.headers,
       };
+    } catch (proxyErr) {
+      // 自定义第三方接口若因边缘代理暂不可达失败，允许尝试一次浏览器直连（兼容支持 CORS 的中转站）
+      if (!useCustomAiProxy || options.signal?.aborted) {
+        throw proxyErr;
+      }
     } finally {
       cleanup();
     }
@@ -275,6 +316,13 @@ async function transportHttpRequest(options: {
     });
     const text = await resp.text();
     return { status: resp.status, body: text };
+  } catch (err) {
+    if (options.signal?.aborted) throw err;
+    const msg = err instanceof Error ? err.message : String(err);
+    if (/failed to fetch|load failed|networkerror/i.test(msg)) {
+      throw new Error('网络请求被拦截或无法连接到接口地址（通常是第三方接口未开启跨域 CORS 或接口地址不可达，请确认使用标准 HTTPS 域名地址）');
+    }
+    throw err;
   } finally {
     cleanup();
   }
@@ -1501,7 +1549,7 @@ export function buildMobileAiStatus(): MobileAiState {
     }
   }
   for (const [provId, cfg] of Object.entries(store.apiConfigs)) {
-    if (!cfg?.apiKey) continue;
+    if (!cfg?.apiKey || provId === FREE_TRIAL_PROVIDER_ID) continue;
     const meta = API_PROVIDERS.find((p) => p.id === provId);
     const normalizedModel = normalizeModelId(provId, cfg.model || meta?.model || '');
     const modelMeta = meta?.models.find((m: ModelCatalogItem) => m.id === normalizedModel);
@@ -1914,10 +1962,23 @@ async function callMobileModel(
       throw new Error(`AI 请求失败（HTTP ${resp.status}）：${resp.body.slice(0, 180)}`);
     }
     const json = JSON.parse(resp.body) as {
-      choices?: Array<{ message?: { content?: string } }>;
+      choices?: Array<{
+        message?: {
+          content?: string | Array<{ type?: string; text?: string }>;
+          reasoning_content?: string;
+        };
+      }>;
       usage?: { prompt_tokens?: number; completion_tokens?: number };
     };
-    text = json.choices?.[0]?.message?.content ?? '';
+    const rawContent = json.choices?.[0]?.message?.content;
+    if (Array.isArray(rawContent)) {
+      text = rawContent.map((part) => (typeof part?.text === 'string' ? part.text : '')).join('');
+    } else {
+      text = typeof rawContent === 'string' ? rawContent : '';
+    }
+    if (!text.trim() && typeof json.choices?.[0]?.message?.reasoning_content === 'string') {
+      text = json.choices[0].message.reasoning_content;
+    }
     inputTokens = Number(json.usage?.prompt_tokens) || 0;
     outputTokens = Number(json.usage?.completion_tokens) || 0;
   }
@@ -2041,7 +2102,7 @@ export async function handleMobilePlannerApi<T>(
   if (endpoint === 'ai-settings') {
     const store = loadStore();
     if (typeof payload.provider === 'string' && payload.provider) {
-      const prov = payload.provider;
+      const prov = payload.provider === FREE_TRIAL_PROVIDER_ID ? 'custom' : payload.provider;
       const prev = store.apiConfigs[prov];
       const meta = API_PROVIDERS.find((p) => p.id === prov);
       const apiKey = typeof payload.apiKey === 'string' && payload.apiKey.trim()
@@ -2104,10 +2165,11 @@ export async function handleMobilePlannerApi<T>(
           }
         : undefined;
     const startedAt = Date.now();
+    const isDeepThinking = (override?.thinking || '') === 'high';
     try {
       const res = await callMobileModel('你是一个连通性测试助手。', '请只回复：连接正常', {
-        maxTokens: 32,
-        timeoutMs: 25000,
+        maxTokens: isDeepThinking ? 1024 : 256,
+        timeoutMs: isDeepThinking ? 90000 : 45000,
         override,
       });
       const seconds = Math.round(res.latencyMs / 100) / 10;

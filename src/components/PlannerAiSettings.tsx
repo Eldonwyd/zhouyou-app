@@ -1228,7 +1228,7 @@ export default function PlannerAiSettings({
       setBackendOffline(false);
       setGlobalError('');
       setState(current);
-      const initialApiProvider = current.provider.startsWith('sub:')
+      const initialApiProvider = current.provider.startsWith('sub:') || current.provider === 'free-trial'
         ? (current.saved.find((item) => item.authMode === 'api')?.id ?? 'deepseek')
         : current.provider;
       const spec = current.providers.find((item) => item.id === initialApiProvider);
